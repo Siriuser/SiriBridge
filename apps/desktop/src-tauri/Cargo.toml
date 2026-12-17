@@ -1,6 +1,6 @@
 [package]
 name = "siribridge"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -23,6 +23,8 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"
 sha2 = "0.10"
+hmac = "0.12"
+time = { version = "0.3", features = ["formatting", "macros"] }
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
 instant-acme = { version = "0.8.6", default-features = false, features = ["ring", "hyper-rustls", "rcgen"] }
 x509-parser = { version = "0.18", default-features = false }

@@ -1,6 +1,7 @@
 //! A domain, one HTTPS listener and automatic certificate renewal.
-//! DNS and dynamic address updates are managed outside SiriBridge.
+//! Optional AliDNS updates have a separate lifecycle from this listener.
 mod cert;
+pub mod ddns;
 mod server;
 #[cfg(test)]
 mod tests;

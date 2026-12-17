@@ -7,6 +7,8 @@ mod options;
 mod phone;
 mod provider;
 
+use direct::ddns;
+
 use auth::Vault;
 use serde::Serialize;
 use std::{
@@ -76,6 +78,7 @@ struct Live {
     count: u32,
     phone: phone::Pairing,
     direct: direct::Runtime,
+    ddns: ddns::Runtime,
 }
 impl Live {
     fn restore(&mut self) {
@@ -132,6 +135,7 @@ struct Snapshot {
     count: u32,
     phone: phone::Info,
     direct: direct::Status,
+    ddns: ddns::Status,
 }
 #[tauri::command]
 async fn status(h: Host<'_>) -> Result<Snapshot> {
@@ -159,6 +163,7 @@ async fn status(h: Host<'_>) -> Result<Snapshot> {
         latency: s.latency,
         count: s.count,
         direct: direct::status(&s),
+        ddns: ddns::status(&s),
         phone: phone::info(&s, h.listening.load(Ordering::Relaxed)),
     })
 }
@@ -368,6 +373,7 @@ fn main() {
             });
             app.manage(h.clone());
             tauri::async_runtime::spawn(direct::run(h.clone()));
+            tauri::async_runtime::spawn(ddns::run(h.clone()));
             tauri::async_runtime::spawn(phone::serve(h));
             let show = MenuItem::with_id(app, "show", "打开 SiriBridge", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出并停止服务", true, None::<&str>)?;
@@ -400,6 +406,10 @@ fn main() {
             refresh_models,
             select_model,
             test_plan,
+            ddns::ddns_preview,
+            ddns::ddns_enable,
+            ddns::ddns_sync,
+            ddns::ddns_stop,
             direct::lan_targets,
             direct::direct_preview,
             direct::direct_enable,

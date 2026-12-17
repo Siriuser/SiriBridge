@@ -4,11 +4,11 @@
 
 SiriBridge is a personal Tauri 2 app for macOS. It connects the Qwen extension in Siri on your iPhone to your authorized ChatGPT plan through a private Mac. The Mac manages routing and conversation context. Inference runs in the cloud. Use either direct HTTPS or a Tailscale network. Neither requires a NAS or a local model.
 
-**v0.3.1 preview** · [Direct HTTPS (Chinese)](docs/DIRECT.md) · [Setup and upgrade (Chinese)](docs/SETUP.md) · [Server settings (Chinese)](docs/SERVER.md) · [Phone script](modules/shadowrocket/request.js)
+**v0.4.0 preview** · [Direct HTTPS (Chinese)](docs/DIRECT.md) · [Setup and upgrade (Chinese)](docs/SETUP.md) · [Server settings (Chinese)](docs/SERVER.md) · [Phone script](modules/shadowrocket/request.js)
 
 > **Upgrade notice**　This version automatically forwards photos submitted by your paired phone to the selected model. Before using the phone, choose a different policy in **服务策略** if you want to approve photos individually or block them. Switching to a new hostname requires a one-time pairing with its own 0.3.0 module.
 
-**Direct HTTPS** uses your existing domain. Forward public TCP 443 to port 8443 on the Mac. SiriBridge handles certificates and renewal with Let’s Encrypt TLS-ALPN-01. Your DDNS updater manages DNS independently. The app only needs the hostname. No cloud credentials or Tailscale are required. See the [deployment guide](docs/DIRECT.md).
+**Direct HTTPS** uses your existing domain. Forward public TCP 443 to port 8443 on the Mac. SiriBridge handles certificates and renewal with Let’s Encrypt TLS-ALPN-01. By default, your existing DDNS updater manages DNS. Direct HTTPS needs only the hostname. Optionally enable AliDNS updates on a stationary Mac to manage an existing A record, including one reached through a same-zone CNAME. The read-only DDNS preview and subsequent checks use ipify and AWS Check IP for IPv4, and AliDNS for record lookup. Confirm the home WAN address before enabling. The updater checks about every five minutes, survives app restarts and can be paused separately from HTTPS. See the [deployment guide](docs/DIRECT.md).
 
 ## Try it
 
@@ -25,7 +25,7 @@ SiriBridge is a personal Tauri 2 app for macOS. It connects the Qwen extension i
 - Follow-ups may send earlier text and the authorized image to the provider again, using additional quota. After photo expiry only the text remains. The app keeps activity metadata in memory and lets you clear it with the history.
 - Optional HTTPS gateways support multiple API formats and separate drawing and editing models. External calls and drawing start disabled. Failure never triggers a paid API fallback. Gateway credentials stay separate from subscription access. See the [terms](https://openai.com/policies/sign-in-with-chatgpt-terms/) and [preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations).
 - The phone needs a working Qwen extension and Shadowrocket. The module adds only `prod-yabuli.qianwen.com` to HTTPS decryption. Trusting a root CA has system-wide implications. Requests outside the script's scope, over its size limit or disabled in the Mac settings may reach Qwen. The protocol can change with iOS updates.
-- Login credentials, settings, gateway keys, direct HTTPS keys and a hash of the phone secret live in macOS Keychain. The device secret lives in Shadowrocket's script storage. Keep personal data, credentials, hostnames and captures out of this repository.
+- Login credentials, settings, gateway keys, optional AliDNS credentials, direct HTTPS keys and a hash of the phone secret live in macOS Keychain. The device secret lives in Shadowrocket's script storage. Keep personal data, credentials, hostnames and captures out of this repository.
 
 ## Build and check
 

@@ -92,6 +92,8 @@ pub struct Vault {
     #[serde(default)]
     pub other: crate::direct::Other,
     #[serde(default)]
+    pub ddns: Option<crate::direct::ddns::Config>,
+    #[serde(default)]
     pub validated: Option<crate::ValidationStamp>,
 }
 
@@ -107,6 +109,7 @@ impl Default for Vault {
             welcomed: false,
             config: Default::default(),
             direct: None,
+            ddns: None,
             other: Default::default(),
             validated: None,
         }
