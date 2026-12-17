@@ -2,18 +2,25 @@
 
 简体中文 · [English](README.en.md)
 
-让 iPhone 上的 Siri 用你自己的 ChatGPT 订阅回答问题。Mac 运行 Tauri 2 应用，负责私网接入、对话上下文和服务选择，模型在云端运行。默认无需 API 密钥、本地模型、NAS、公网域名或端口映射。
+让 iPhone 上的 Siri 用你自己的 ChatGPT 订阅回答问题。Mac 运行 Tauri 2 应用，负责 HTTPS 接入、对话上下文和服务选择，模型在云端运行。使用 ChatGPT 订阅时无需单独的模型 API 密钥。
 
-**v0.2.3 预览版** · [安装与升级](docs/SETUP.md) · [服务策略与网关](docs/SERVER.md) · [手机脚本](modules/shadowrocket/request.js) · [安全报告](SECURITY.md)
+**v0.3.0 预览版** · [公网 HTTPS 直连](docs/DIRECT.md) · [Tailscale 安装与升级](docs/SETUP.md) · [服务策略与网关](docs/SERVER.md) · [手机脚本](modules/shadowrocket/request.js) · [安全报告](SECURITY.md)
 
-> **从旧版升级请注意**　新版本默认自动处理已配对手机提交的图片。图片和后续问题会发给当前模型。想逐张确认或禁用图片，请在 Mac「服务策略」里设置一次并保存，再使用手机。升级后首次验证一次模型，并将手机模块更新至 0.2.2。
+> **从旧版升级请注意**　新版本默认自动处理已配对手机提交的图片。图片和后续问题会发给当前模型。想逐张确认或禁用图片，请在 Mac「服务策略」里设置一次并保存，再使用手机。切换到新域名时请导入对应的 0.3.0 手机模块，并为新地址配对一次。
 
-Mac 0.2.3 新增手机私网连续检查。打开 **iPhone 接入 → 手机网络检查**，扫码即可在 Safari 测试 30 次。已安装 0.2.2 手机模块的用户无需更新模块或重新配对。
+## 两种接入方式
+
+| 方式 | 使用条件 | 运行方式 |
+| --- | --- | --- |
+| [HTTPS 直连](docs/DIRECT.md) | 家庭公网 IPv4、阿里云托管域名、专用 RAM 密钥和一个 TCP 转发 | Mac 每约 5 分钟核对并更新 A 记录，内置 HTTPS 和 Let’s Encrypt 自动续期，Shadowrocket 走 DIRECT。无需 NAS 和 Tailscale |
+| [Tailscale 私网](docs/SETUP.md) | Mac 上的 Tailscale Serve 和小火箭内置 Tailscale | 只转发到回环端口，无需公网域名、云密钥或路由器端口映射 |
+
+初始不会监听公网端口。选择 **iPhone 接入 → HTTPS 直连** 可以先做只读预检。两种方式都可通过「手机网络检查」在 Safari 连测 30 次。
 
 ## 使用体验
 
 1. 在 Mac 点 **Continue with ChatGPT**，在官方页面授权，选支持图片的模型并点 **验证订阅**。会发送一次简短的真实请求。
-2. 通过 Tailscale Serve 将私网 HTTPS 转到 `127.0.0.1:17841`。在 Shadowrocket 导入这台 Mac 提供的模块。首次请求只申请配对，两端六位码一致时在 Mac 确认一次。
+2. 在 **iPhone 接入** 选择直连或私网并检查连接。在 Shadowrocket 导入这台 Mac 提供的模块。首次请求只申请配对，两端六位码一致时在 Mac 确认一次。
 3. 对 Siri 说「问千问，给这只小猫取名叫云朵」，在同一对话里继续问「它叫什么？」。也可用视觉智能拍摄一张卡片，点「询问」，等回答后继续问「中间是什么颜色？」。
 4. 关闭窗口后，应用继续在菜单栏运行。Mac 要保持登录、清醒和联网。重新打开应用会沿用服务策略和匹配当前账号与模型的验证状态。退出应用会停止服务并清除会话。
 
@@ -28,9 +35,9 @@ Mac 0.2.3 新增手机私网连续检查。打开 **iPhone 接入 → 手机网�
 
 ## 适用范围
 
-- 需要已能使用千问扩展的 iPhone、带内置 Tailscale 的 Shadowrocket 和一台 Mac。只支持一部已配对手机。脚本依赖第三方请求格式，系统更新可能影响兼容性，无法启用设备原本没有的 Apple 智能功能。
+- 需要已能使用千问扩展的 iPhone、支持 WebView 脚本的 Shadowrocket 和一台 Mac。每个入口只支持一部已配对手机，同一时间只有一个入口处理提问。脚本依赖第三方请求格式，系统更新可能影响兼容性，无法启用设备原本没有的 Apple 智能功能。
 - Shadowrocket 需要信任本机生成的根证书，影响整个系统。此模块只向 HTTPS 解密列表追加 `prod-yabuli.qianwen.com`，只处理指定问答路径。主动关闭接管、未命中脚本或超出模块大小限制时，原始请求可能到达千问。请核对其他已启用模块。
-- 设备凭证的摘要、登录凭证、服务策略及网关密钥由 Mac 钥匙串保存。设备凭证本身保存在手机脚本存储。不要分享个人配置、二维码或私网地址。脚本不转发千问 Cookie 或账号请求头。
+- 设备凭证摘要、登录凭证、服务策略、网关密钥、直连 RAM 密钥与证书私钥由 Mac 钥匙串保存。设备凭证本身保存在手机脚本存储。不要分享个人配置、二维码或私网地址。脚本不转发千问 Cookie 或账号请求头。
 - 已授权的历史问答和图片可能随追问再次发给模型，会消耗额度。图片可能带有元数据。请核对服务商的保留政策及额外点数设置。订阅功能受 [OpenAI 登录条款](https://openai.com/policies/sign-in-with-chatgpt-terms/)及[预览版限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)约束，不读取你在 ChatGPT 中的聊天记录。
 
 ## 从源码运行

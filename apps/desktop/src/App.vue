@@ -4,16 +4,18 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import {Activity, ArrowUpRight, Check, ChevronRight, CircleCheck, CircleHelp, CircleX, Copy, Fingerprint, KeyRound, LayoutGrid, LoaderCircle, LockKeyhole, MessageCircle, Monitor, Play, RefreshCw, ShieldCheck, Smartphone, Unplug, Wifi, X} from 'lucide-vue-next'
 import logo from './app.svg'
 import ServerSettings from './ServerSettings.vue'
+import DirectPanel, {type DirectStatus} from './DirectPanel.vue'
 import {SlidersHorizontal,Network,History,Trash2} from 'lucide-vue-next'
 import Wave from './Wave.vue'
 
 interface Snapshot {
+  direct:DirectStatus
   external:boolean;routeLabel:string
   error:string|null; accounts:string[]; active:number|null; signedIn:boolean
   plan:boolean; waiting:boolean; verified:boolean; welcome:boolean
   models:{id:string;name:string;images:boolean}[]
   model:string; latency:number|null; count:number
-  phone:{port:number;running:boolean;address:string;paired:boolean;until:number;code:string|null
+  phone:{port:number;running:boolean;address:string;moduleUrl:string;paired:boolean;until:number;code:string|null
     sessions:number;turns:number;photosUntil:number;clientVersion:string|null;photoPolicy:string;memory:boolean;canRetain:boolean
     events:{at:number;kind:string;ok:boolean;turn:number;ms:number}[]
     image:string|null;checkOnly:boolean;approvalMs:number|null;modelMs:number|null
@@ -35,11 +37,14 @@ const steps=computed(()=>[
   {title:'验证模型',icon:Activity,sub:s.value?.verified?(s.value.external?s.value.routeLabel:s.value.model)+(s.value.latency?' · '+s.value.latency+' ms':' · 已验证'):'发送一条简短的测试请求',done:s.value?.verified},
   {title:'配对 iPhone',icon:Smartphone,sub:paired.value?'已绑定设备':'通过 Shadowrocket 接入 Siri',done:paired.value},
 ])
-const deviceLink=computed(()=>phone.value?.address+'/SiriBridge.sgmodule')
+const deviceLink=computed(()=>phone.value?.moduleUrl||phone.value?.address+'/SiriBridge.sgmodule')
+const chooseDirect=ref(false)
+const direct=computed(()=>!!s.value?.direct?.enabled)
+const endpointOk=computed(()=>direct.value?s.value?.direct.listening:phone.value?.running)
 const addressCmd=computed(()=>'tailscale serve --bg '+(phone.value?.port||17841))
 const activeModel=computed(()=>s.value?.models.find(m=>m.id===s.value?.model))
 const heroTitle=computed(()=>waiting.value?'等待浏览器授权':!connected.value?'连接你的 ChatGPT':!s.value?.verified?'验证模型连接':!paired.value?'连接你的 iPhone':'SiriBridge 已就绪')
-const heroCopy=computed(()=>phone.value?.checkOnly?'仅测连接已开启，手机提问不会使用模型。请在「iPhone 接入」关闭。':waiting.value?'请在系统浏览器中完成登录和授权。':!connected.value?'让 Siri 使用你的 ChatGPT 订阅完成问答和写作。':!s.value?.verified?'选择模型，确认能完成一次真实请求。':!paired.value?'使用私有网络，将 Siri 请求交给这台 Mac。':'请对 Siri 说「问千问，今天适合读什么书？」')
+const heroCopy=computed(()=>phone.value?.checkOnly?'仅测连接已开启，手机提问不会使用模型。请在「iPhone 接入」关闭。':waiting.value?'请在系统浏览器中完成登录和授权。':!connected.value?'让 Siri 使用你的 ChatGPT 订阅完成问答和写作。':!s.value?.verified?'选择模型，确认能完成一次真实请求。':!paired.value?'通过 HTTPS 将 Siri 请求交给这台 Mac。':'请对 Siri 说「问千问，今天适合读什么书？」')
 function go(i:number) { networkQr.value=''; page.value=i; error.value=''; modal.value=''; window.scrollTo(0,0) }
 function clock(t:number|null|undefined) {return t?new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false}):'暂无'}
 let ticker:number|undefined, loading=false
@@ -49,6 +54,7 @@ async function sync() {
   loading=true
   try{
     const next=await invoke<Snapshot>('status')
+    if(!s.value||s.value.direct?.enabled!==next.direct?.enabled)chooseDirect.value=!!next.direct?.enabled || !next.phone.address
     if(!s.value||s.value.phone.address!==next.phone.address){address.value=next.phone.address;networkQr.value=''}
     if(!s.value||s.value.active!==next.active)selected.value=next.active??-1
     s.value=next
@@ -76,6 +82,7 @@ function hero(){
 async function cancel(){await invoke('cancel_login');await sync()}
 async function test(){reply.value='';reply.value=await action<string>('test_plan')||''}
 async function checkNetwork(){
+  if(direct.value){await action('check_address');return}
   if(!address.value.trim()){error.value='先填写 Tailscale Serve 地址。';return}
   await action('configure',{address:address.value})
   if(!error.value)await action('check_address')
@@ -108,13 +115,13 @@ onUnmounted(()=>window.clearInterval(ticker))
     <nav><button v-for="(item,i) in nav" :key="i" :class="{active:i===page}" @click="go(i)"><component :is="item.icon" :size="18"/>{{item.title}}</button></nav>
     <div class="railEnd">
       <button class="mutedLink" @click="action('usage')"><ArrowUpRight :size="16"/>管理用量</button>
-      <div class="machine"><Monitor :size="19"/><div>此 Mac<small>SiriBridge 0.2.3</small></div></div>
+      <div class="machine"><Monitor :size="19"/><div>此 Mac<small>SiriBridge 0.3.0</small></div></div>
     </div>
   </aside>
   <main :key="page">
-    <header data-tauri-drag-region><h1>{{nav[page].title}}</h1><span class="status" :class="{online:phone?.running}"><i/>{{!native?'浏览器预览':phone?.running?'本机服务运行中':s?'本机服务未启动':'正在启动'}}</span></header>
+    <header data-tauri-drag-region><h1>{{nav[page].title}}</h1><span class="status" :class="{online:endpointOk}"><i/>{{!native?'浏览器预览':endpointOk?(direct?'HTTPS 直连运行中':'本机服务运行中'):s?'本机服务未启动':'正在启动'}}</span></header>
     <div class="content">
-      <div v-if="s?.error||error||phone?.running===false" class="notice" role="alert">
+      <div v-if="s?.error||error||(!direct&&phone?.running===false)" class="notice" role="alert">
         <CircleX :size="17"/><span>{{s?.error||error||'本机端口被占用。请关闭重复启动的 SiriBridge 后重试。'}}</span><button v-if="error" @click="error=''"><X :size="14"/></button>
       </div>
       <template v-if="page===0">
@@ -166,13 +173,26 @@ onUnmounted(()=>window.clearInterval(ticker))
       </template>
       <template v-else-if="page===2">
         <section v-if="!s?.verified" class="gate"><CircleHelp/>请先验证模型连接，再使用手机问答。<button class="link end" @click="go(1)">去验证 <ChevronRight/></button></section>
+        <div v-if="s?.direct" class="transport" role="group" aria-label="接入方式">
+          <button @click="chooseDirect=true" :aria-pressed="chooseDirect" :class="{chosen:chooseDirect}">HTTPS 直连{{direct?' · 当前':''}}</button>
+          <button @click="chooseDirect=false" :aria-pressed="!chooseDirect" :class="{chosen:!chooseDirect}">Tailscale{{!direct&&phone?.address?' · 当前':''}}</button>
+        </div>
+        <DirectPanel v-if="s?.direct&&chooseDirect" :status="s.direct" @changed="sync"/>
+        <p v-if="direct&&!chooseDirect" class="gate">正在使用 HTTPS 直连。关闭直连后会恢复之前的私网配置。</p>
+        <template v-if="direct===chooseDirect">
         <section class="box block">
+          <template v-if="!direct">
           <div class="title"><span class="tile t1"><Wifi/></span><div><h3>私有连接</h3><small>{{phone?.ready?'已通过私有地址连接到这台 Mac':'在 Mac 上启动 Tailscale Serve，iPhone 使用小火箭内置的 Tailscale'}}</small></div></div>
           <div class="cmd"><code>{{addressCmd}}</code><button class="link" @click="copy(addressCmd)"><Check v-if="copied===addressCmd"/><Copy v-else/>复制</button></div>
           <div class="line"><input v-model="address" placeholder="https://mini.example.ts.net" aria-label="Tailscale Serve 地址" spellcheck="false" :disabled="paired" @keyup.enter="checkNetwork">
           <button class="plain" :disabled="!!busy||!phone?.running" @click="checkNetwork"><LoaderCircle v-if="busy==='check_address'" class="spin"/>检查连接</button></div>
           <p class="sub">请将访问范围限制到自己的 iPhone，保持 Funnel 关闭。</p>
-          <button class="link" v-if="phone?.address&&address===phone.address" :disabled="!!busy||!phone?.running" @click="toggleNetwork"><Activity/>{{networkQr?'收起手机检查':'手机网络检查 · 连测 30 次'}}</button>
+          </template>
+          <template v-else>
+            <div class="title"><span class="tile t2"><Wifi/></span><div><h3>连接检查</h3><small>{{phone?.ready?'已检测到 HTTPS 入口响应':'若家中不支持公网回环，可直接用手机扫码检查'}}</small></div></div>
+            <div class="cmd"><code>{{address}}</code><button class="link end" :disabled="!!busy||!endpointOk" @click="checkNetwork">从 Mac 检查</button></div>
+          </template>
+          <button class="link probe-link" v-if="phone?.address&&address===phone.address" :disabled="!!busy||!phone?.running" @click="toggleNetwork"><Activity/>{{networkQr?'收起手机检查':'手机网络检查 · 连测 30 次'}}</button>
           <div v-if="networkQr" class="line qr">
             <img :src="networkQr" alt="手机网络检查二维码">
             <div><p>用 iPhone 相机扫码，在 Safari 点「开始检查」。每次最多等 4 秒，结果仅在手机显示，不消耗模型额度。</p>
@@ -180,21 +200,21 @@ onUnmounted(()=>window.clearInterval(ticker))
           </div>
         </section>
         <section class="box block">
-          <div class="title"><span class="tile t2"><Smartphone/></span><div><h3>Shadowrocket</h3><small>{{paired?'已配对一部 iPhone':phone?.code?'对照 Siri 提示的六位数，确认是自己的设备':'仅在自己的手机信任自建证书。图片默认自动处理，可在「服务策略」修改。'}}</small></div>
+          <div class="title"><span class="tile t2"><Smartphone/></span><div><h3>Shadowrocket</h3><small>{{paired?'已配对一部 iPhone':phone?.code?'对照 Siri 提示的六位数，确认是自己的设备':'仅解密千问问答域名。已配对手机默认可直接识图。'}}</small></div>
           <button v-if="paired" class="plain end" @click="modal='unpair'"><Unplug/>撤销配对</button>
           <button v-else-if="remaining" class="plain end" @click="decision('pair',false)">取消 · {{remaining}}s</button>
           <button v-else class="primary end" :disabled="!s?.verified||!phone?.ready||address!==phone.address||!!busy" @click="startPair">开始配对</button>
           </div>
           <div v-if="phone?.code" class="line"><strong class="digits">{{phone.code}}</strong><button class="primary end" @click="decision('pair',true)">确认配对</button></div>
           <div v-else-if="remaining&&qr" class="line qr">
-            <img :src="qr" alt="私有模块地址二维码">
+            <img :src="qr" alt="模块地址二维码">
             <div><p>将模块地址导入「配置 → 模块」，启用后说「嘿 Siri，问千问，测试配对」。首次问题不会发给模型。</p>
             <code>{{deviceLink}}</code><button class="link" @click="copy(deviceLink)"><Copy/>{{copied===deviceLink?'已复制':'复制模块地址'}}</button></div>
           </div>
           <div v-else-if="paired">
           <p v-if="phone?.checkOnly" class="gate"><ShieldCheck/>仅测连接已开启。用 Siri 向千问提问，Mac 不会调用模型。测试后请关闭。</p>
           <p v-else>{{policies[phone?.photoPolicy||'']}} · {{phone?.memory?'支持连续追问':'单轮会话'}} · 手机模块 {{phone?.clientVersion||'等待请求'}}</p>
-          <small v-if="phone?.clientVersion && phone.clientVersion!=='0.2.2'">请在 Shadowrocket 更新 SiriBridge 模块到 0.2.2，再重新编译当前配置。</small>
+          <small v-if="phone?.clientVersion && phone.clientVersion!=='0.3.0'">{{direct?'请停用私网模块，导入直连模块并使用当前配置。':'旧版私网模块仍可使用。切换公网时请导入新的直连模块。'}}</small>
           <p class="sub">设备校验 {{clock(phone?.lastCheck)}} ・ 最近请求 {{clock(phone?.lastSeen)}} ・ 最近成功 {{clock(phone?.lastSuccess)}}</p>
           <small v-if="phone&&!phone.checkOnly&&(phone.approvalMs!=null||phone.modelMs!=null)">
             <span v-if="phone.approvalMs!=null">等待图片确认 {{(phone.approvalMs/1000).toFixed(1)}} 秒　</span>
@@ -202,8 +222,9 @@ onUnmounted(()=>window.clearInterval(ticker))
           </small>
           <div class="line"><button :class="phone?.checkOnly?'primary':'plain'" :disabled="!!busy" :aria-pressed="!!phone?.checkOnly" @click="action('check_only',{enabled:!phone?.checkOnly})"><Activity/>{{phone?.checkOnly?'关闭仅测连接':'仅测连接'}}</button>
           <button class="link end" @click="copy(deviceLink)"><Copy/>{{copied===deviceLink?'已复制':'复制模块地址'}}</button></div></div>
-          <p v-else class="sub">完成网络检查后可生成私有模块地址。配对需在 5 分钟内确认。</p>
+          <p v-else class="sub">检查连接或打开手机检查页后可开始配对。仅从本机导入模块，5 分钟内核对六位码。请勿分享安装链接。</p>
         </section>
+        </template>
       </template>
       <ServerSettings v-else-if="page===3||page===4" :gateway="page===4" @changed="reply='';sync()" @verify="go(1)"/>
       <template v-else-if="page===5">
@@ -227,6 +248,7 @@ onUnmounted(()=>window.clearInterval(ticker))
           <div class="title"><span class="tile t1"><ShieldCheck/></span><h3>数据与权限</h3></div>
           <h4>本机存储</h4><p>授权凭证和配对信息保存在 macOS 钥匙串。手机只保存可撤销的设备令牌。关闭窗口后服务仍在运行，退出应用后停止。</p>
           <h4>发送范围</h4><p>会话中的前文与授权图片会重复发送给选定模型，可能增加用量。默认自动允许已配对手机提交图片，可在服务策略改为逐次确认或关闭。Mac 仅在内存暂存，服务商按其政策处理数据。</p>
+          <h4>公网直连</h4><p>启用后，Mac 通过阿里云更新 DNS，向 Let’s Encrypt 申请证书。RAM 密钥、证书私钥均保存在此 Mac 的钥匙串中。请勿分享模块或临时图片地址。</p>
           <h4>手机端解密</h4><p>模块只匹配 prod-yabuli.qianwen.com 的问答路径，无法阻止脚本未运行、模块失效或未匹配时系统直接访问千问。</p>
           <h4>订阅和计费</h4><p>仅供账户本人使用，不提供通用 API。可在 ChatGPT 用量设置中限制应用使用比例，并关闭额外点数消耗。</p>
           <div class="line"><button class="plain" @click="action('usage')">打开用量设置 <ArrowUpRight/></button><span class="sub">本次启动已完成 {{s?.count??0}} 次请求</span></div>
@@ -238,9 +260,15 @@ onUnmounted(()=>window.clearInterval(ticker))
     <section role="dialog" aria-modal="true" class="box block dialog">
       <template v-if="phone?.image"><h3>允许发送这张图片？</h3><p>已配对的 iPhone 正在请求识图。确认后会把原图交给选定的模型。「仅这一次」不会保留原图。「允许本次对话」可在设定时间内复用原图。</p><div class="line"><button class="plain" @click="decision('image',false)">拒绝</button><button class="primary" @click="decision('image',true)">仅这一次</button><button class="primary" v-if="phone?.canRetain" @click="decision('image',true,true)">允许本次对话</button></div></template>
       <template v-else-if="s?.welcome"><h3>已授权使用 ChatGPT 订阅</h3><p>符合条件的请求会消耗你现有的订阅额度，具体限额与额外点数开关可在 ChatGPT 设置中管理。</p><div class="line"><button class="plain" @click="action('usage')">管理用量</button><button class="primary" :disabled="!!busy" @click="action('welcome_seen')">知道了</button></div></template>
-      <template v-else><h3>{{modal==='disconnect'?'退出 ChatGPT？':'撤销设备配对？'}}</h3><p>{{modal==='disconnect'?'清除本机登录凭证并撤销手机配对。保留账号标识用于下次登录。':'原设备令牌将失效，重新使用需要再次配对。'}}</p>
+      <template v-else><h3>{{modal==='disconnect'?'退出 ChatGPT？':'撤销设备配对？'}}</h3><p>{{modal==='disconnect'?'清除本机登录凭证并撤销手机配对。保留账号标识用于下次登录。':'直连和私网的设备令牌都会失效，重新使用需要再次配对。'}}</p>
         <div class="line"><button class="plain" @click="modal=''">取消</button><button class="danger" @click="confirm">确认</button></div></template>
     </section>
   </div>
 </div>
 </template>
+<style scoped>
+.transport{display:flex;gap:4px;padding:4px;border-radius:12px;background:#f0eff6;margin-bottom:18px}
+.transport button{flex:1;justify-content:center;font-size:14px;font-weight:500;color:#66657a;height:35px;border-radius:9px}
+.transport .chosen{color:#5238bf;background:white;box-shadow:0 1px 4px #1f145315}
+.probe-link{margin-top:13px}.qr code{overflow-wrap:anywhere;word-break:break-all}
+</style>

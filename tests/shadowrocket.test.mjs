@@ -8,7 +8,7 @@ const key = "SiriBridgeDevice_v1_mini.example.ts.net"
 const device = "D".repeat(43)
 const base = "https://prod-yabuli.qianwen.com/v1/sessions/"
 const source = file => readFileSync(new URL("../modules/shadowrocket/" + file,import.meta.url),"utf8").replaceAll("__BRIDGE__",gateway).replaceAll("__BRIDGE_HOST__",new URL(gateway).hostname)
-const handler = source("request.js")
+const handler = source("request.js").replaceAll("__INSTALL__","")
 const message = (content,role="user") => ({type:"message",message:{role,content}})
 const image = url => ({type:"image_url",image_url:{url}})
 const text = value => ({type:"text",text:value})
@@ -23,17 +23,21 @@ async function simulate({
   body = JSON.stringify({ input, ...extra }),
   replies = [[200,{paired:true}],[200,{answer:"56"}]],
   readThrows = false,
+  direct = false,
   waits = [],
   storageWorks = true
 }={}) {
-  const storage = new Map([[key, initial]])
+  const origin=direct?"https://siri.example.com:8443":gateway
+  const code=direct?source("request.js").replaceAll(gateway,origin).replaceAll("__INSTALL__","demo-install"):handler
+  const deviceKey=direct?"SiriBridgeDevice_v1_siri.example.com:8443":key
+  const storage = new Map([[deviceKey, initial]])
   const calls = []
   const completions = []
   const request = {
     url:base+path, body, method:"POST",
     headers:{"User-Agent":agent,Cookie:"private-cookie",Authorization:"private-auth","X-User":"private-id"}
   }
-  await runInNewContext(handler,{
+  await runInNewContext(code,{
     $request:request,
     setTimeout:(callback,ms)=>{waits.push(ms);callback()},
     $persistentStore:{
@@ -71,16 +75,16 @@ async function simulate({
   assert.equal(last.payload.choices[0].status,"completed")
   assert.equal(last.payload.choices[0].output.at(-1).message.content.at(-1).text.value,full)
   assert.doesNotMatch(JSON.stringify(calls),/private-cookie|private-auth|private-id/)
-  assert.ok(calls.every(c=>c.url.startsWith(gateway+"/") && c.headers["X-SiriBridge"]==="1"))
+  assert.ok(calls.every(c=>c.url.startsWith(origin+"/") && c.headers["X-SiriBridge"]==="1"))
   assert.ok(!response.body.includes(device))
-  return {value:JSON.parse(full),calls,stored:storage.get(key),frames}
+  return {value:JSON.parse(full),calls,stored:storage.get(deviceKey),frames}
 }
 
 test("module restricts the hostname and only matches response endpoints",()=>{
   const config = source("SiriBridge.sgmodule.in")
   const rule = new RegExp(config.match(/pattern=([^,]+),/)[1])
   assert.equal(config.split("hostname = ")[1].trim(),"%APPEND% prod-yabuli.qianwen.com")
-  assert.ok(config.includes("script-path="+gateway+"/client/v1/request.js?v=0.2.2,"))
+  assert.ok(config.includes("script-path="+gateway+"/client/v1/request.js?v=0.3.0,"))
   assert.deepEqual(config.split("\n").filter(l=>l.startsWith("DOMAIN")),["DOMAIN,mini.example.ts.net,TAILSCALE"])
   assert.ok(rule.test(base+"responses") && rule.test(base+"sess_123/responses?test=1"))
   for (const other of [base+"accounts",base+"responses/other","https://example.invalid/v1/sessions/responses"]) {
@@ -179,7 +183,7 @@ test("self-test only verifies the device, including after a cold tunnel reconnec
   const cold=await simulate({input:[message("嘿 Siri，询问千问，桥接自检。")],replies:["timeout",[200,{paired:true}]]})
   assert.equal(cold.calls.length,2)
   assert.ok(cold.calls.every(c=>c.url.endsWith("/device/check") && c.body==="{}"))
-  assert.match(cold.value.content,/0.2.2 自检通过/)
+  assert.match(cold.value.content,/0.3.0 自检通过/)
   const normal=await simulate({input:[message("桥接自检是什么意思？")]})
   assert.ok(normal.calls.at(-1).url.endsWith("/siri/ask"))
 })
@@ -307,4 +311,16 @@ test("fallback only hints TAILSCALE after a failed check and keeps the verified 
   assert.equal(normal.calls[2].headers["X-Surge-Proxy"],undefined)
   assert.equal(normal.calls[3].headers["X-Surge-Proxy"],undefined)
   assert.equal(normal.value.content,"ok")
+})
+
+test("direct hostname never requests a tunnel on retry and enrollment is isolated",async()=>{
+  const first=await simulate({direct:true,initial:"",replies:[[200,{device,code:"123456"}]]})
+  assert.equal(first.calls[0].headers["X-SiriBridge-Install"],"demo-install")
+  assert.equal(first.stored,device)
+  const next=await simulate({direct:true,replies:["timeout",[200,{paired:true}],[200,{answer:"ok"}]]})
+  assert.ok(next.calls.every(c=>!c.headers["X-Surge-Proxy"] && !c.headers["X-SiriBridge-Install"]))
+  assert.equal(next.calls[2].url,"https://siri.example.com:8443/siri/ask")
+  const down=await simulate({direct:true,replies:[]})
+  assert.match(down.value.content,/直连/)
+  assert.doesNotMatch(down.value.content,/Tailscale|demo-install/)
 })

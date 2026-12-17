@@ -30,7 +30,7 @@ use zeroize::Zeroizing;
 #[cfg(test)]
 pub(crate) mod roundtrip;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Grant {
@@ -82,7 +82,7 @@ use memory::NO_PHOTO;
 
 #[derive(Default)]
 pub struct Pairing {
-    until: u64,
+    pub(crate) until: u64,
     pending: Option<(String, String)>,
     approval: Option<(String, oneshot::Sender<Grant>)>,
     can_retain: bool,
@@ -105,6 +105,7 @@ pub struct Info {
     port: u16,
     running: bool,
     address: String,
+    module_url: String,
     paired: bool,
     until: u64,
     code: Option<String>,
@@ -140,6 +141,7 @@ pub fn info(s: &Live, running: bool) -> Info {
         port: PORT,
         running,
         address: s.vault.address.clone(),
+        module_url: module_url(s),
         paired: s.vault.paired.is_some(),
         until: p.until,
         code: p
@@ -185,6 +187,9 @@ fn normalize(address: &str) -> Result<String> {
 pub async fn configure(h: Host<'_>, address: String) -> Result<()> {
     let addr = normalize(&address)?;
     let mut s = h.state.lock().await;
+    if s.vault.public() {
+        return Err("请先在 Mac 关闭 HTTPS 直连。".into());
+    }
     if s.vault.address != addr {
         let mut v = s.vault.clone();
         v.paired = None;
@@ -204,22 +209,26 @@ fn tailnet_client(builder: reqwest::ClientBuilder) -> Result<reqwest::Client> {
         .connect_timeout(Duration::from_secs(25))
         .timeout(Duration::from_secs(30))
         .build()
-        .map_err(|_| "无法创建私网连接。".into())
+        .map_err(|_| "无法创建连接检查。".into())
 }
 
 #[tauri::command]
 pub async fn check_address(h: Host<'_>) -> Result<()> {
-    let addr = {
+    let (addr, direct) = {
         let mut s = h.state.lock().await;
-        s.phone.ready = false;
-        normalize(&s.vault.address)?
+        if !s.vault.public() {
+            s.phone.ready = false;
+        }
+        (active_origin(&s)?, s.vault.public())
     };
     let response = tailnet_client(reqwest::Client::builder().https_only(true))?
         .get(format!("{addr}/health"))
         .send()
         .await
         .map_err(|e| {
-            if e.is_timeout() {
+            if direct {
+                "未能从 Mac 访问公网入口。请核对 DNS、端口转发和证书。若路由器不支持回环，请用手机蜂窝网打开「手机网络检查」。"
+            } else if e.is_timeout() {
                 "私网连接超时。首次签发 HTTPS 证书可能较慢，请稍后再试。"
             } else {
                 "无法直连私网。请检查 Tailscale、MagicDNS 和 HTTPS 证书。"
@@ -227,14 +236,14 @@ pub async fn check_address(h: Host<'_>) -> Result<()> {
         })?;
     if !response.status().is_success() {
         return Err(format!(
-            "私网返回 HTTP {}。请核对 Serve 转发端口。",
+            "入口返回 HTTP {}。请核对转发端口。",
             response.status().as_u16()
         ));
     }
     let resp = response
         .json::<Value>()
         .await
-        .map_err(|_| "私网回复格式异常，请检查 Serve 目标是否为 SiriBridge。")?;
+        .map_err(|_| "入口回复格式异常，请检查转发目标是否为 SiriBridge。")?;
     if resp["service"] != "SiriBridge" || resp["instance"] != h.instance {
         return Err("该地址没有指向当前 SiriBridge 实例，请核对地址和转发端口。".into());
     }
@@ -255,14 +264,14 @@ pub async fn pair(h: Host<'_>) -> Result<String> {
     if s.vault.paired.is_some() {
         return Err("请先撤销已配对的设备。".into());
     }
-    if !h.listening.load(Ordering::Relaxed) {
+    if !s.vault.public() && !h.listening.load(Ordering::Relaxed) {
         return Err("本机端口未就绪".into());
     }
     if !s.phone.ready {
-        return Err("请先检查私网连接。".into());
+        return Err("请先检查 HTTPS 入口或在手机打开网络检查页面。".into());
     }
-    let addr = normalize(&s.vault.address)?;
-    let link = format!("{addr}/SiriBridge.sgmodule");
+    active_origin(&s)?;
+    let link = module_url(&s);
     let qr = qr_code(&link)?;
     s.phone.until = auth::now() + 300;
     s.phone.pending = None;
@@ -272,7 +281,7 @@ pub async fn pair(h: Host<'_>) -> Result<String> {
 #[tauri::command]
 pub async fn network_qr(h: Host<'_>) -> Result<String> {
     let s = h.state.lock().await;
-    let addr = normalize(&s.vault.address)?;
+    let addr = active_origin(&s)?;
     qr_code(&format!("{addr}/health/check"))
 }
 
@@ -336,7 +345,7 @@ pub async fn decide(
 pub async fn unpair(h: Host<'_>) -> Result<()> {
     let mut s = h.state.lock().await;
     let mut v = s.vault.clone();
-    v.paired = None;
+    v.forget_devices();
     s.store(v)?;
     s.phone = Pairing::default();
     Ok(())
@@ -844,6 +853,20 @@ async fn media(
 async fn health(State(h): State<Service>) -> Json<Value> {
     Json(json!({"service":"SiriBridge","instance":h.instance}))
 }
+fn active_origin(s: &Live) -> Result<String> {
+    if s.vault.public() {
+        Ok(s.vault.address.clone())
+    } else {
+        normalize(&s.vault.address)
+    }
+}
+fn module_url(s: &Live) -> String {
+    let base = format!("{}/SiriBridge.sgmodule", s.vault.address);
+    match s.vault.direct.as_ref().filter(|c| c.enabled) {
+        Some(c) => format!("{base}?install={}", c.install),
+        None => base,
+    }
+}
 async fn module(State(h): State<Service>) -> impl IntoResponse {
     let s = h.state.lock().await;
     let addr = &s.vault.address;
@@ -859,6 +882,14 @@ async fn module(State(h): State<Service>) -> impl IntoResponse {
     let config = include_str!("../../../../modules/shadowrocket/SiriBridge.sgmodule.in")
         .replace("__BRIDGE_HOST__", host)
         .replace("__BRIDGE__", addr);
+    let config = if let Some(c) = s.vault.direct.as_ref().filter(|c| c.enabled) {
+        config.replace(",TAILSCALE", ",DIRECT").replace(
+            "request.js?v=0.3.0,",
+            &format!("request.js?v=0.3.0&install={},", c.install),
+        )
+    } else {
+        config
+    };
     (StatusCode::OK, config)
 }
 async fn script(State(h): State<Service>) -> impl IntoResponse {
@@ -867,9 +898,86 @@ async fn script(State(h): State<Service>) -> impl IntoResponse {
     if addr.is_empty() {
         return (StatusCode::NOT_FOUND, String::new());
     }
-    (StatusCode::OK, SCRIPT.replace("__BRIDGE__", addr))
+    let install = s
+        .vault
+        .direct
+        .as_ref()
+        .filter(|c| c.enabled)
+        .map_or("", |c| c.install.as_str());
+    (
+        StatusCode::OK,
+        SCRIPT
+            .replace("__BRIDGE__", addr)
+            .replace("__INSTALL__", install),
+    )
 }
 fn routes(h: Service) -> Router {
+    let state = h.clone();
+    companion(h).layer(axum::middleware::from_fn(
+        move |req: axum::extract::Request, next: axum::middleware::Next| {
+            let h = state.clone();
+            async move {
+                if req.uri().path() != "/health" && h.state.lock().await.vault.public() {
+                    return StatusCode::NOT_FOUND.into_response();
+                }
+                next.run(req).await
+            }
+        },
+    ))
+}
+
+pub(crate) fn public_routes(h: Service) -> Router {
+    let state = h.clone();
+    companion(h).layer(axum::middleware::from_fn(
+        move |req: axum::extract::Request, next: axum::middleware::Next| {
+            let h = state.clone();
+            async move {
+                let reject = || StatusCode::NOT_FOUND.into_response();
+                let host = req
+                    .headers()
+                    .get("host")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                let path = req.uri().path();
+                let mut s = h.state.lock().await;
+                let Some(c) = s.vault.direct.as_ref().filter(|c| c.host_matches(host)) else {
+                    return reject();
+                };
+                match path {
+                    "/SiriBridge.sgmodule" | "/client/v1/request.js" => {
+                        let ticket = req
+                            .uri()
+                            .query()
+                            .and_then(|q| q.split('&').find_map(|p| p.strip_prefix("install=")))
+                            .unwrap_or("");
+                        if !bool::from(ticket.as_bytes().ct_eq(c.install.as_bytes())) {
+                            return reject();
+                        }
+                    }
+                    "/device/pair" => {
+                        let ticket = req
+                            .headers()
+                            .get("x-siribridge-install")
+                            .map_or(&[][..], |v| v.as_bytes());
+                        if !bool::from(ticket.ct_eq(c.install.as_bytes())) {
+                            return reject();
+                        }
+                    }
+                    "/siri/ask" => {
+                        if !device(req.headers()).is_some_and(|d| authorized(&s, &d)) {
+                            return error(StatusCode::UNAUTHORIZED, "设备未配对。").into_response();
+                        }
+                    }
+                    "/health/check" if req.method() == "GET" => s.phone.ready = true,
+                    _ => {}
+                }
+                drop(s);
+                next.run(req).await
+            }
+        },
+    ))
+}
+fn companion(h: Service) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/health/check", get(|| async {

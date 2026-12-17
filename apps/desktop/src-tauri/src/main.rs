@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod auth;
+mod direct;
 mod gateway;
 mod memory;
 mod options;
@@ -74,6 +75,7 @@ struct Live {
     latency: Option<u64>,
     count: u32,
     phone: phone::Pairing,
+    direct: direct::Runtime,
 }
 impl Live {
     fn restore(&mut self) {
@@ -129,6 +131,7 @@ struct Snapshot {
     latency: Option<u64>,
     count: u32,
     phone: phone::Info,
+    direct: direct::Status,
 }
 #[tauri::command]
 async fn status(h: Host<'_>) -> Result<Snapshot> {
@@ -155,6 +158,7 @@ async fn status(h: Host<'_>) -> Result<Snapshot> {
         model: vault.model.clone(),
         latency: s.latency,
         count: s.count,
+        direct: direct::status(&s),
         phone: phone::info(&s, h.listening.load(Ordering::Relaxed)),
     })
 }
@@ -322,7 +326,7 @@ async fn disconnect(h: Host<'_>) -> Result<()> {
     let revoked = auth::revoke(&h.http, &v.accounts[i]).await;
     v.accounts[i].session = None;
     v.active = None;
-    v.paired = None;
+    v.forget_devices();
     v.model.clear();
     v.validated = None;
     s.reset_runtime();
@@ -363,6 +367,7 @@ fn main() {
                 ui: Some(app.handle().clone()),
             });
             app.manage(h.clone());
+            tauri::async_runtime::spawn(direct::run(h.clone()));
             tauri::async_runtime::spawn(phone::serve(h));
             let show = MenuItem::with_id(app, "show", "打开 SiriBridge", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出并停止服务", true, None::<&str>)?;
@@ -395,6 +400,12 @@ fn main() {
             refresh_models,
             select_model,
             test_plan,
+            direct::lan_targets,
+            direct::direct_preview,
+            direct::direct_enable,
+            direct::direct_sync,
+            direct::direct_disable,
+            direct::subscriber_agreement,
             phone::configure,
             phone::pair,
             phone::network_qr,

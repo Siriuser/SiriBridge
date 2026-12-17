@@ -24,6 +24,8 @@
 (function () {
 "use strict"
 const gateway = "__BRIDGE__"
+const install = "__INSTALL__"
+const direct = !/\.ts\.net(?::\d+)?$/i.test(gateway)
 const storageKey = "SiriBridgeDevice_v1_" + gateway.split("/")[2]
 const SIRI_MODEL_ID = "qwenapp-apple-tqa"
 const randomHex = n => Array.from({length:n}, () => Math.floor(Math.random() * 16).toString(16)).join("")
@@ -231,27 +233,28 @@ function networkFailure(error) {
   // Neither the exception nor the URL may be sent to Siri.
   const hint=[error?.code,error?.message,error?.localizedDescription,error].map(v=>String(v||"")).join(" ")
   if (/certificate|trust|ssl|tls|证书|安全连接|-120[0-6]\b/i.test(hint)) return failure("HTTPS 证书或连接异常")
-  if (/timeout|timed out|超时|-1001\b/i.test(hint)) return failure("私网连接超时",true)
-  if (/dns|resolve|host not found|找不到服务器|-100[36]\b/i.test(hint)) return failure("私网域名解析失败",true)
+  if (/timeout|timed out|超时|-1001\b/i.test(hint)) return failure("入口连接超时",true)
+  if (/dns|resolve|host not found|找不到服务器|-100[36]\b/i.test(hint)) return failure("入口域名解析失败",true)
   if (/offline|not connected to the internet|-1009\b/i.test(hint)) return failure("手机网络离线",true)
-  if (/connection lost|reset by peer|-1005\b/i.test(hint)) return failure("私网连接已断开",true)
-  return failure("私有网络未连通",true)
+  if (/connection lost|reset by peer|-1005\b/i.test(hint)) return failure("入口连接已断开",true)
+  return failure(direct?"HTTPS 直连未连通":"私有网络未连通",true)
 }
 // Only try an explicit network policy after a transient error. Some
 // Shadowrocket releases ignore it. Never change the HTTPS host or trust.
 let tunnelHint=false
 function post(path, device, data, seconds=9, hint=tunnelHint) {
   return new Promise((resolve, reject) => {
-    const headers = {"Content-Type":"application/json","X-SiriBridge":"1","X-SiriBridge-Version":"0.2.2"}
+    const headers = {"Content-Type":"application/json","X-SiriBridge":"1","X-SiriBridge-Version":"0.3.0"}
     if (device) headers.Authorization = "Bearer " + device
-    if (hint) headers["X-Surge-Proxy"]="TAILSCALE"
+    if (direct && path==="/device/pair") headers["X-SiriBridge-Install"]=install
+    if (hint && !direct) headers["X-Surge-Proxy"]="TAILSCALE"
     const opts = {url:gateway + path, headers, body:JSON.stringify(data),
       "auto-redirect":false,timeout:path==="/siri/ask"?94:seconds}
     try {
       $httpClient.post(opts, (error,res,body) => {
         const status = Number(res?.status || res?.statusCode)
         if (!Number.isInteger(status) || status<100 || status>599) return reject(networkFailure(error))
-        if (status>=300 && status<400) return reject(failure("已拒绝重定向，请核对私网地址"))
+        if (status>=300 && status<400) return reject(failure("已拒绝重定向，请核对服务地址"))
         if (error && status<400) return reject(networkFailure(error))
         try {
           const raw=body ?? res.body
@@ -260,7 +263,7 @@ function post(path, device, data, seconds=9, hint=tunnelHint) {
           if(status>=400 && !value.error) throw new Error()
           resolve({status,value})
         } catch {
-          const reason=status===413 ? "附件过大" : status>=400 ? "HTTP "+status : "私网回复格式异常"
+          const reason=status===413 ? "附件过大" : status>=400 ? "HTTP "+status : "入口回复格式异常"
           reject(failure(reason,[502,503,504].includes(status)))
         }
       })
@@ -276,16 +279,16 @@ async function checkDevice(key) {
   for(let attempt=0; ;attempt++) {
     const seconds=Math.max(1,Math.min(6,Math.floor((deadline-Date.now())/1000)))
     try {
-      const explicit=attempt===1
+      const explicit=!direct && attempt===1
       const r=await post("/device/check",key,{},seconds,explicit)
-      if([502,503,504].includes(r.status)) throw failure("私网转发暂时不可用",true)
+      if([502,503,504].includes(r.status)) throw failure("入口转发暂时不可用",true)
       if(r.status===200) tunnelHint=explicit
       return r
     } catch(err) {
       if (!err?.retryable) throw err
       const wait=pauses[attempt]
       if(wait===undefined || Date.now()+wait+1000>deadline)
-        throw failure(err.reason+"，已尝试 "+(attempt+1)+" 次。请检查小火箭的 Tailscale 和当前分流规则")
+        throw failure(err.reason+"，已尝试 "+(attempt+1)+" 次。"+(direct?"请检查公网 DNS、端口和直连分流":"请检查小火箭的 Tailscale 和当前分流规则"))
       if(typeof setTimeout==="function")await new Promise(resolve=>setTimeout(resolve,wait))
     }
   }
@@ -346,7 +349,7 @@ async function run() {
   if (kind==="ask") data.text=data.text.replace(/^\s*(?:(?:嘿|Hey)\s*Siri[,， ]*)?(?:帮我)?(?:问问|询问|问|让|请|用)(?:通义)?千问[，,、：:\s]*/i,"").trim()
   if (!data.text && !data.image) return reply("请再说一次你的问题。")
   if (kind==="ask" && !data.image && /^(?:请)?(?:桥接自检|SiriBridge\s*自检)[。！!？?，,.\s]*$/i.test(data.text))
-    return reply("SiriBridge 0.2.2 自检通过。设备已配对，本次未调用模型。")
+    return reply("SiriBridge 0.3.0 自检通过。设备已配对，本次未调用模型。")
   if (kind==="ask" && !data.image && /^(?:请)?(?:桥接状态|SiriBridge\s*状态)[。！!？?，,.\s]*$/i.test(data.text))
     return reply("SiriBridge 已连接。"+(status.verified?"模型已验证。":"请在 Mac 验证模型。")+
       (status.memory?"连续对话已开启，当前有 "+(status.sessions||0)+" 段对话。":"已关闭连续对话。")+
@@ -372,6 +375,6 @@ async function run() {
 run().catch(err=>{
   const detail=err?.[expectedFailure] ? err.reason : "手机脚本执行异常"
   const note=sent ? "请查看 Mac 最近成功时间，本次未自动重发。" : "本次问题未提交给 Mac。"
-  reply("SiriBridge 0.2.2 "+stage+"失败，"+detail+"。"+note)
+  reply("SiriBridge 0.3.0 "+stage+"失败，"+detail+"。"+note)
 })
 })()

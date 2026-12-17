@@ -88,6 +88,10 @@ pub struct Vault {
     #[serde(default)]
     pub config: crate::options::Config,
     #[serde(default)]
+    pub direct: Option<crate::direct::Config>,
+    #[serde(default)]
+    pub other: crate::direct::Other,
+    #[serde(default)]
     pub validated: Option<crate::ValidationStamp>,
 }
 
@@ -102,6 +106,8 @@ impl Default for Vault {
             model: String::new(),
             welcomed: false,
             config: Default::default(),
+            direct: None,
+            other: Default::default(),
             validated: None,
         }
     }
@@ -148,7 +154,7 @@ impl Vault {
             self.accounts.push(registration);
         }
         if changed {
-            self.paired = None;
+            self.forget_devices();
             self.model.clear();
             self.welcomed = false;
         }
