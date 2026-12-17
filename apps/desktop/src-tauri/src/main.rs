@@ -403,7 +403,6 @@ fn main() {
             direct::lan_targets,
             direct::direct_preview,
             direct::direct_enable,
-            direct::direct_sync,
             direct::direct_disable,
             direct::subscriber_agreement,
             phone::configure,

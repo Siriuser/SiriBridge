@@ -2,7 +2,7 @@
 
 ## 私下报告
 
-公网部署请使用独立 RAM 用户，保持最小域名授权。请勿上传个人的安装链接、域名、IP、云密钥、证书私钥、ACME 账户、路由器配置、钥匙串导出或临时图片链接。公网 /health 是用于连通检查的公开接口。不要将回环服务直接暴露在公网。
+公网部署请使用自己管理的域名。请勿上传个人的安装链接、域名、IP、云密钥、证书私钥、ACME 账户、路由器配置、钥匙串导出或临时图片链接。公网 /health 是用于连通检查的公开接口。不要将回环服务直接暴露在公网。
 
 发现可能泄露内容、绕过设备授权或意外产生费用的问题时，请使用 [GitHub 私密漏洞报告](https://github.com/Siriuser/SiriBridge/security/advisories/new)。请附上提交版本、预期行为、实际行为和使用虚构数据的最小复现步骤。
 
@@ -18,7 +18,7 @@
 
 ## Report privately
 
-Keep installation URLs, domain names, public IPs, RAM keys, certificate private keys and ACME accounts private. Limit the RAM policy to the intended zone. Only the HTTPS listener should receive public traffic. The health check is public.
+Keep installation URLs, domain names, public IPs, certificate private keys and ACME accounts private. Only the HTTPS listener should receive public traffic. The health check is public.
 
 Use [GitHub private vulnerability reporting](https://github.com/Siriuser/SiriBridge/security/advisories/new) for possible data exposure, unauthorized access, or unexpected billing. Include the affected revision, expected and actual behavior, and a minimal reproduction with synthetic inputs.
 

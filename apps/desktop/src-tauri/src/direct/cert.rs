@@ -1,28 +1,27 @@
-//! The ACME account, issued key and any pending TXT record ID are checkpointed
-//! in the existing Mac Keychain vault. No certificate files or shell commands.
-use super::{Config, Result, Service, checkpoint, dns, report};
+//! TLS-ALPN-01 uses the same listener as the application. No DNS provider access.
+use super::{
+    Config, Result, Service, checkpoint,
+    server::{Control, PROTOCOL, Tls},
+};
 use crate::auth;
 use instant_acme::{
     Account, AuthorizationStatus, ChallengeType, Identifier, LetsEncrypt, NewAccount, NewOrder,
     OrderStatus, RetryPolicy,
 };
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::{sync::Arc, time::Duration};
-use tokio::time::{sleep, timeout};
-use tokio_rustls::{
-    TlsAcceptor,
-    rustls::{
-        self, ServerConfig,
-        pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject},
-    },
+use tokio::time::timeout;
+use tokio_rustls::rustls::{
+    self, ServerConfig,
+    pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject},
 };
 use x509_parser::prelude::{FromDer, X509Certificate};
 
 const BAD: &str = "证书链、域名或私钥未通过校验。";
 const ACME: &str = "无法连接 Let's Encrypt 或创建订单。请检查 Mac 时间及出站 HTTPS。";
-const VERIFY: &str = "域名验证未通过。请检查阿里云是否为权威 DNS、CAA 限制和 TXT 传播情况。";
-const WAIT: &str = "申请证书超时。请检查权威 DNS 与 Mac 的网络。";
+const VERIFY: &str =
+    "域名验证未通过。请确认域名指向家中公网 IP，公网 TCP 443 转发到本机且中途没有其他 HTTPS 服务。";
+const WAIT: &str = "申请证书超时，请检查域名、TCP 443 和 Mac 网络。";
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Bundle {
     pub chain: String,
@@ -43,10 +42,10 @@ impl Bundle {
         b.renew_at = end.saturating_sub((end - start) / 3);
         Ok(b)
     }
-    pub fn acceptor(&self, host: &str) -> Result<TlsAcceptor> {
+    pub fn acceptor(&self, host: &str) -> Result<Tls> {
         self.validated(host).map(|(a, _, _)| a)
     }
-    fn validated(&self, host: &str) -> Result<(TlsAcceptor, u64, u64)> {
+    fn validated(&self, host: &str) -> Result<(Tls, u64, u64)> {
         let certs = CertificateDer::pem_slice_iter(self.chain.as_bytes())
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(|_| BAD)?;
@@ -71,22 +70,37 @@ impl Bundle {
             .with_no_client_auth()
             .with_single_cert(certs, key)
             .map_err(|_| BAD)?;
-        Ok((TlsAcceptor::from(Arc::new(config)), start, end))
+        Ok((Arc::new(config), start, end))
     }
 }
 
-pub async fn cleanup(h: &Service, client: &Client, c: &mut Config) -> Result<()> {
-    if let Some(id) = &c.pending_txt {
-        dns::remove_challenge(client, &c.form, id)
-            .await
-            .map_err(|_| "未能移除本次临时 TXT，请检查 DeleteDomainRecord 权限后重试。")?;
-        c.pending_txt = None;
-        checkpoint(h, c).await?;
-    }
-    Ok(())
+pub fn challenge_tls(host: &str, digest: &[u8]) -> Result<Tls> {
+    let mut params = rcgen::CertificateParams::new(vec![host.to_owned()]).map_err(|_| BAD)?;
+    params.distinguished_name = rcgen::DistinguishedName::new();
+    params
+        .custom_extensions
+        .push(rcgen::CustomExtension::new_acme_identifier(digest));
+    let key = rcgen::KeyPair::generate().map_err(|_| BAD)?;
+    let leaf = params.self_signed(&key).map_err(|_| BAD)?;
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    // RFC 8737 requires a critical ACME extension. This ephemeral certificate
+    // and signing key are created together and served only to acme-tls/1.
+    let signing_key = provider
+        .key_provider
+        .load_private_key(PrivateKeyDer::Pkcs8(key.serialize_der().into()))
+        .map_err(|_| BAD)?;
+    let cert = rustls::sign::CertifiedKey::new(vec![leaf.der().clone()], signing_key);
+    let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .map_err(|_| BAD)?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(cert)));
+    config.alpn_protocols = vec![PROTOCOL.to_vec()];
+    Ok(Arc::new(config))
 }
 
-async fn issue(h: &Service, client: &Client, c: &mut Config) -> Result<Bundle> {
+async fn issue(h: &Service, listener: &Control, c: &mut Config) -> Result<Bundle> {
     #[cfg(not(test))]
     let builder = Account::builder().map_err(|_| ACME)?;
     #[cfg(test)]
@@ -128,16 +142,12 @@ async fn issue(h: &Service, client: &Client, c: &mut Config) -> Result<Bundle> {
                 AuthorizationStatus::Pending => {}
                 _ => return Err(VERIFY.into()),
             }
-            let mut challenge = entry.challenge(ChallengeType::Dns01).ok_or(VERIFY)?;
-            if challenge.identifier().to_string() != host || c.pending_txt.is_some() {
+            let mut challenge = entry.challenge(ChallengeType::TlsAlpn01).ok_or(VERIFY)?;
+            if challenge.identifier().to_string() != host {
                 return Err(VERIFY.into());
             }
-            let value = challenge.key_authorization().dns_value();
-            c.pending_txt = Some(dns::add_challenge(client, &c.form, &value).await?);
-            checkpoint(h, c).await?;
-            report(h, "已创建临时 TXT，等待 DNS 传播（约 90 秒）").await;
-            sleep(Duration::from_secs(if cfg!(test) { 0 } else { 90 })).await;
-            report(h, "正在验证域名并签发证书").await;
+            let auth = challenge.key_authorization();
+            listener.challenge(Some(challenge_tls(&host, auth.digest().as_ref())?));
             challenge.set_ready().await.map_err(|_| VERIFY)?;
         }
     }
@@ -150,29 +160,20 @@ async fn issue(h: &Service, client: &Client, c: &mut Config) -> Result<Bundle> {
     Bundle::parse(&host, chain, key)
 }
 
-pub async fn ensure(h: &Service, client: &Client, c: &mut Config) -> Result<()> {
-    cleanup(h, client, c).await?;
-    let now = auth::now();
-    if c.cert.as_ref().is_some_and(|b| now < b.renew_at) {
+pub async fn ensure(h: &Service, listener: &Control, c: &mut Config) -> Result<()> {
+    if let Some(b) = &c.cert
+        && b.renew_at > auth::now()
+    {
         return Ok(());
     }
-    if c.retry_after > now {
-        return Err("证书上次申请未完成，正在等待下次自动续期时间。".into());
-    }
-    c.retry_after = now + 21600;
+    c.retry_after = auth::now() + 21600;
     checkpoint(h, c).await?;
-    report(h, "正在向 Let's Encrypt 申请证书").await;
-    let result = timeout(Duration::from_secs(420), issue(h, client, c))
+    let result = timeout(Duration::from_secs(220), issue(h, listener, c))
         .await
         .unwrap_or_else(|_| Err(WAIT.into()));
-    if let Ok(bundle) = result.as_ref() {
-        c.cert = Some(bundle.clone());
-        c.retry_after = 0;
-    }
-    // Cleanup also runs on rejected authorizations, issuance timeouts and retries.
-    let save = checkpoint(h, c).await;
-    let cleaned = cleanup(h, client, c).await;
-    save?;
-    cleaned?;
-    result.map(|_| ())
+    listener.challenge(None);
+    let bundle = result?;
+    c.cert = Some(bundle);
+    c.retry_after = 0;
+    checkpoint(h, c).await
 }

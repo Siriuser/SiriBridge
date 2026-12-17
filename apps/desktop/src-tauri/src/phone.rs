@@ -438,7 +438,7 @@ async fn check_pair(State(h): State<Service>, headers: HeaderMap) -> Reply {
                 Some("0.2.0") => "0.2.0",
                 Some("0.2.1") => "0.2.1",
                 Some("0.2.2") => "0.2.2",
-                Some(env!("CARGO_PKG_VERSION")) => env!("CARGO_PKG_VERSION"),
+                Some("0.3.0") => "0.3.0",
                 _ => "旧版",
             };
             s.phone.client_version = Some(version.into());

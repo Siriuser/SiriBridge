@@ -120,10 +120,25 @@ impl Vault {
     pub fn credentials(&self) -> Option<&Credentials> {
         self.current()?.session.as_ref()
     }
+    // Reserialize legacy 0.3.0 network data once to drop obsolete DNS
+    // credentials. Keep the issued certificate, ACME account and paired devices.
+    pub(crate) fn decode(bytes: &[u8]) -> Result<(Self, bool)> {
+        let data: serde_json::Value =
+            serde_json::from_slice(bytes).map_err(|_| CREDENTIAL_ERROR)?;
+        let upgraded = data.pointer("/direct/record").is_some()
+            || data.pointer("/direct/form/secret").is_some();
+        let vault = serde_json::from_value(data).map_err(|_| CREDENTIAL_ERROR)?;
+        Ok((vault, upgraded))
+    }
     pub fn load() -> Result<Self> {
         match security_framework::passwords::get_generic_password(KEYCHAIN, "private-state-v1") {
             Ok(bytes) => {
-                serde_json::from_slice(&Zeroizing::new(bytes)).map_err(|_| CREDENTIAL_ERROR.into())
+                let bytes = Zeroizing::new(bytes);
+                let (vault, upgraded) = Self::decode(&bytes)?;
+                if upgraded {
+                    vault.save()?;
+                }
+                Ok(vault)
             }
             Err(err) if err.code() == -25300 => Ok(Self::default()),
             Err(_) => Err(CREDENTIAL_ERROR.into()),

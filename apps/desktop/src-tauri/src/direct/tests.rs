@@ -1,10 +1,8 @@
-//! In-memory ACME, fake AliDNS and ephemeral TLS sockets. No cloud accounts.
+//! In-memory ACME and ephemeral loopback TLS. No external certificates or DNS access.
 use super::*;
 use axum::{
-    Json, Router,
     body::{Body, Bytes, to_bytes},
-    http::{HeaderMap, Request, Response, Uri},
-    routing::{get, post},
+    http::{Request, Response},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use instant_acme::{BodyWrapper, BytesResponse, HttpClient};
@@ -12,20 +10,11 @@ use rcgen::{CertificateParams, CertificateSigningRequestParams, KeyPair};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
 };
-use tokio::task::JoinHandle;
-
-tokio::task_local! { static ENDPOINT:String; }
-pub(super) fn endpoint() -> Result<String> {
-    ENDPOINT
-        .try_with(Clone::clone)
-        .map_err(|_| "missing loopback fixture".into())
-}
-
+use uuid::Uuid;
 #[derive(Default)]
 pub(super) struct Issuer {
     leaf: Arc<Mutex<Option<String>>>,
@@ -59,10 +48,10 @@ impl HttpClient for Issuer {
                     json!({"status":"pending","authorizations":["https://ca.invalid/auth"],"finalize":"https://ca.invalid/finalize"})
                 }
                 "/auth" => {
-                    json!({"status":"pending","identifier":{"type":"dns","value":"siri.example.com"},"challenges":[{"type":"dns-01","status":"pending","url":"https://ca.invalid/ready","token":"synthetic"}]})
+                    json!({"status":"pending","identifier":{"type":"dns","value":"siri.example.com"},"challenges":[{"type":"tls-alpn-01","status":"pending","url":"https://ca.invalid/ready","token":"synthetic"}]})
                 }
                 "/ready" => {
-                    json!({"type":"dns-01","status":"pending","url":"https://ca.invalid/ready","token":"synthetic"})
+                    json!({"type":"tls-alpn-01","status":"pending","url":"https://ca.invalid/ready","token":"synthetic"})
                 }
                 "/order" => {
                     if leaf.lock().unwrap().is_some() {
@@ -103,15 +92,9 @@ impl HttpClient for Issuer {
         })
     }
 }
+
 fn form() -> Form {
-    Form {
-        zone: "example.com".into(),
-        rr: "siri".into(),
-        public_port: 8443,
-        local_port: 8443,
-        key_id: "demo".into(),
-        secret: "fixture".into(),
-    }
+    Form::parse("siri.example.com").unwrap()
 }
 fn bundle() -> cert::Bundle {
     let cert = rcgen::generate_simple_self_signed(vec![form().host()]).unwrap();
@@ -124,191 +107,141 @@ fn bundle() -> cert::Bundle {
 }
 
 #[test]
-fn only_dedicated_names_and_valid_ports() {
+fn https_only_and_authority_validation() {
+    assert_eq!(form().origin(), "https://siri.example.com");
     assert_eq!(
-        form().normalize().unwrap().origin(),
+        Form::parse("https://SIRI.example.com:8443/")
+            .unwrap()
+            .origin(),
         "https://siri.example.com:8443"
     );
-    let mut v = form();
-    v.public_port = 443;
-    assert_eq!(v.origin(), "https://siri.example.com");
     for bad in [
-        "@",
-        "*",
-        "-siri",
-        "siri.",
-        "a.b",
-        "_acme-challenge",
-        "x:443",
-        "a/b",
-        "x,q",
-        "x\n[TLS]",
-    ] {
-        let mut v = form();
-        v.rr = bad.into();
-        assert!(v.normalize().is_err());
-    }
-    for bad in [
+        "",
+        "http://example.com",
+        "example.com/test",
+        "example.com?debug",
+        "example.com:0",
         "localhost",
-        "a.ts.net",
-        "a+b.com",
-        "a.com/path",
-        "a.com:443",
-        "a.com@evil.com",
-        "a..com",
+        "mini.example.ts.net",
+        "https://u:pw@example.com",
+        "*.test.invalid",
+        "one.domain,INJECT",
+        "127.0.0.1",
     ] {
-        let mut v = form();
-        v.zone = bad.into();
-        assert!(v.normalize().is_err());
-    }
-    for port in [0, 80, PORT] {
-        let mut v = form();
-        v.local_port = port;
-        assert!(v.normalize().is_err());
+        assert!(Form::parse(bad).is_err());
     }
     let b = bundle();
     assert!(b.acceptor("other.example.com").is_err());
     assert!(cert::Bundle::parse(&form().host(), b.chain, bundle().key).is_err());
 }
-
-#[derive(Default)]
-struct Cloud {
-    row: Option<Value>,
-    ops: Vec<String>,
-    txt: bool,
-    alternate: bool,
-    fail: bool,
+#[test]
+fn previous_keychain_data_is_upgraded_without_cloud_credentials() {
+    let mut v = Vault {
+        direct: Some(Config::for_form(form(), None).unwrap()),
+        ..Default::default()
+    };
+    v.paired = Some("sample".into());
+    let mut data = json!(v);
+    data["direct"]["form"]["keyId"] = json!("old-id");
+    data["direct"]["form"]["secret"] = json!("legacy-fixture");
+    data["direct"]["record"] = Value::Null;
+    let (saved, changed) = Vault::decode(&serde_json::to_vec(&data).unwrap()).unwrap();
+    assert!(changed);
+    assert_eq!(saved.paired.as_deref(), Some("sample"));
+    let clean = serde_json::to_string(&saved).unwrap();
+    assert!(!clean.contains("legacy-fixture") && !clean.contains("old-id"));
+    assert!(!Vault::decode(clean.as_bytes()).unwrap().1);
 }
-async fn cloud() -> (String, Arc<Mutex<Cloud>>, JoinHandle<()>) {
-    let state = Arc::new(Mutex::new(Cloud::default()));
-    let data = state.clone();
-    let alt = state.clone();
-    let ip = || async { Ipv4Addr::new(8, 8, 8, 8).to_string() };
-    let app=Router::new().route("/first",get(ip)).route("/second",get(move|| async move{
-        if alt.lock().unwrap().alternate{Ipv4Addr::new(9,9,9,9).to_string()}else{ip().await}
-    })).route("/dns",post(move|uri:Uri,headers:HeaderMap| {
-        let data=data.clone();
-        async move{
-            let mut s=data.lock().unwrap();
-            let q=url::form_urlencoded::parse(uri.query().unwrap().as_bytes()).into_owned().collect::<HashMap<_,_>>();
-            assert!(headers["authorization"].to_str().unwrap().starts_with("ACS3-HMAC-SHA256 Credential=demo,SignedHeaders=host;"));
-            assert_eq!(headers["x-acs-version"],"2015-01-09");
-            let action=headers["x-acs-action"].to_str().unwrap();
-            s.ops.push(action.into());
-            if s.fail {return Json(json!({"Code":"Forbidden.RAM","Message":"must not leave this boundary"}));}
-            Json(match action{
-                "DescribeDomainRecords"=>{
-                    assert_eq!(q["RRKeyWord"],"siri");
-                    assert_eq!(q["SearchMode"],"COMBINATION");
-                    let rows=s.row.clone().into_iter().collect::<Vec<_>>();
-                    json!({"TotalCount":rows.len(),"DomainRecords":{"Record":rows}})
-                },
-                "AddDomainRecord" if q["Type"]=="TXT"=>{
-                    assert_eq!(q["RR"],"_acme-challenge.siri");
-                    assert_eq!(q["Value"].len(),43);
-                    s.txt=true;json!({"RecordId":"temporary"})
-                },
-                "DeleteDomainRecord"=>{assert_eq!(q["RecordId"],"temporary");s.txt=false;json!({"RecordId":"temporary"})},
-                "AddDomainRecord"|"UpdateDomainRecord"=>{
-                    if action=="UpdateDomainRecord"{assert_eq!(q["RecordId"],"owned");}
-                    assert_eq!(q["Type"],"A");assert_eq!(q["RR"],"siri");
-                    s.row=Some(json!({"RecordId":"owned","RR":"siri","Type":"A","Value":q["Value"],"TTL":600,"Line":"default","Status":"ENABLE"}));
-                    json!({"RecordId":"owned"})
-                },
-                _=>panic!("unexpected DNS operation"),
-            })
-        }
-    }));
-    let sock = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    let origin = format!("http://{}", sock.local_addr().unwrap());
-    let task = tokio::spawn(async move { axum::serve(sock, app).await.unwrap() });
-    (origin, state, task)
+#[tokio::test]
+async fn issue_restart_renew_and_stop_preserves_pairing_isolation() {
+    let h = crate::phone::tests::service();
+    let mut f = form();
+    f.local_port = reserve(0).await.unwrap().local_addr().unwrap().port();
+    {
+        let mut s = h.state.lock().await;
+        s.vault.address = "https://mini.example.ts.net".into();
+        s.vault.paired = Some("previous".into());
+    }
+    activate(&h, Config::for_form(f, None).unwrap())
+        .await
+        .unwrap();
+    let mut c = h.state.lock().await.vault.direct.clone().unwrap();
+    let old = c.cert.as_ref().unwrap().chain.clone();
+    assert!(c.account.is_some() && h.state.lock().await.vault.paired.is_none());
+    let snapshot = serde_json::to_string(&status(&*h.state.lock().await)).unwrap();
+    for secret in ["PRIVATE KEY", &c.install] {
+        assert!(!snapshot.contains(secret));
+    }
+    let (v, _) = Vault::decode(&serde_json::to_vec(&h.state.lock().await.vault).unwrap()).unwrap();
+    assert!(v.public() && v.direct.unwrap().account.is_some());
+    c.cert.as_mut().unwrap().renew_at = 1;
+    maintain(&h, &mut c).await.unwrap();
+    let mut s = h.state.lock().await;
+    assert_ne!(
+        s.vault
+            .direct
+            .as_ref()
+            .unwrap()
+            .cert
+            .as_ref()
+            .unwrap()
+            .chain,
+        old
+    );
+    s.vault.paired = Some("direct-proof".into());
+    drop(s);
+    disable(&h).await.unwrap();
+    let s = h.state.lock().await;
+    assert!(!status(&s).listening && !s.vault.public());
+    assert_eq!(s.vault.paired.as_deref(), Some("previous"));
+    assert_eq!(s.vault.other.paired.as_deref(), Some("direct-proof"));
 }
 
 #[tokio::test]
-async fn preview_dns01_issue_restart_renew_and_stop() {
-    let (url, cloud, task) = cloud().await;
-    ENDPOINT
-        .scope(url, async {
-            let h = crate::phone::tests::service();
-            let mut f = form();
-            let port = reserve(0).await.unwrap().local_addr().unwrap().port();
-            f.local_port = port;
-            f.public_port = port;
-            {
-                let mut s = h.state.lock().await;
-                s.vault.address = "https://mini.example.ts.net".into();
-                s.vault.paired = Some("previous".into());
-            }
-            let preview = prepare(&h, f.clone()).await.unwrap();
-            assert!(preview.before.is_none());
-            assert_eq!(cloud.lock().unwrap().ops, vec!["DescribeDomainRecords"]);
-            assert!(!h.state.lock().await.vault.public());
-            activate(&h, &preview.id).await.unwrap();
-            let mut c = h.state.lock().await.vault.direct.clone().unwrap();
-            let old = c.cert.as_ref().unwrap().chain.clone();
-            assert!(c.pending_txt.is_none() && c.account.is_some() && !cloud.lock().unwrap().txt);
-            assert!(h.state.lock().await.vault.paired.is_none());
-            let snapshot = serde_json::to_string(&status(&*h.state.lock().await)).unwrap();
-            for secret in ["fixture", "demo", "PRIVATE KEY", &c.install] {
-                assert!(!snapshot.contains(secret));
-            }
-            let v: Vault =
-                serde_json::from_slice(&serde_json::to_vec(&h.state.lock().await.vault).unwrap())
-                    .unwrap();
-            assert!(v.public() && v.direct.unwrap().account.is_some());
-            c.cert.as_mut().unwrap().renew_at = 1;
-            maintain(&h, c).await.unwrap();
-            let mut s = h.state.lock().await;
-            assert_ne!(
-                s.vault
-                    .direct
-                    .as_ref()
-                    .unwrap()
-                    .cert
-                    .as_ref()
-                    .unwrap()
-                    .chain,
-                old
-            );
-            assert!(!cloud.lock().unwrap().txt);
-            s.vault.paired = Some("direct-proof".into());
-            drop(s);
-            disable(&h, false).await.unwrap();
-            let s = h.state.lock().await;
-            assert!(!status(&s).listening && !s.vault.public());
-            assert_eq!(s.vault.paired.as_deref(), Some("previous"));
-            assert_eq!(s.vault.other.paired.as_deref(), Some("direct-proof"));
+async fn challenge_alpn_serves_only_the_expected_sni_and_digest() {
+    let h = crate::phone::tests::service();
+    let socket = reserve(0).await.unwrap();
+    let addr = socket.local_addr().unwrap();
+    let listener = server::Listener::start(socket, h, form().host());
+    let data = [23u8; 32];
+    listener
+        .control
+        .challenge(Some(cert::challenge_tls(&form().host(), &data).unwrap()));
+    let probe = |name: &'static str| {
+        tokio::task::spawn_blocking(move || {
+            std::process::Command::new("openssl")
+                .args([
+                    "s_client",
+                    "-connect",
+                    &addr.to_string(),
+                    "-alpn",
+                    "acme-tls/1",
+                    "-servername",
+                    name,
+                    "-showcerts",
+                ])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap()
+                .stdout
         })
-        .await;
-    task.abort();
+    };
+    use tokio_rustls::rustls::pki_types::{CertificateDer, pem::PemObject};
+    use x509_parser::prelude::{FromDer, X509Certificate};
+    let bytes = probe("siri.example.com").await.unwrap();
+    let leaf = CertificateDer::from_pem_slice(&bytes).unwrap();
+    let (_, x) = X509Certificate::from_der(leaf.as_ref()).unwrap();
+    let ext = x
+        .extensions()
+        .iter()
+        .find(|e| e.oid.to_id_string() == "1.3.6.1.5.5.7.1.31")
+        .unwrap();
+    assert!(ext.critical);
+    assert_eq!(&ext.value[2..], &data);
+    assert!(CertificateDer::from_pem_slice(&probe("other.example.com").await.unwrap()).is_err());
+    listener.control.challenge(None);
+    assert!(CertificateDer::from_pem_slice(&probe("siri.example.com").await.unwrap()).is_err());
 }
-
-#[tokio::test]
-async fn no_overwrite_on_conflict_and_no_credential_echo() {
-    let (url, cloud, task) = cloud().await;
-    ENDPOINT
-        .scope(url, async {
-            let f = form();
-            let c = dns::client().unwrap();
-            let ip = dns::public_ip(&c).await.unwrap();
-            let first = dns::sync(&c, &f, None, ip).await.unwrap();
-            let other = Ipv4Addr::new(9, 9, 9, 9);
-            let second = dns::sync(&c, &f, Some(&first), other).await.unwrap();
-            assert_eq!(first.id, second.id);
-            assert!(dns::sync(&c, &f, Some(&first), ip).await.is_err());
-            cloud.lock().unwrap().alternate = true;
-            assert!(dns::public_ip(&c).await.is_err());
-            cloud.lock().unwrap().row = Some(json!({"Type":"CNAME","RR":"siri"}));
-            assert!(dns::read(&c, &f).await.is_err());
-            cloud.lock().unwrap().fail = true;
-            let error = dns::read(&c, &f).await.err().unwrap();
-            assert!(!error.contains("must not leave"));
-        })
-        .await;
-    task.abort();
-}
-
 #[tokio::test]
 async fn real_tls_hosts_private_module_and_enrollment_are_scoped() {
     let h = crate::phone::tests::service();
@@ -336,16 +269,15 @@ async fn real_tls_hosts_private_module_and_enrollment_are_scoped() {
             form: f,
             enabled: false,
             install: ticket.clone(),
-            record: None,
             cert: Some(b),
             account: None,
-            pending_txt: None,
             retry_after: 0,
         });
         s.vault.switch(true).unwrap();
         s.phone.until = auth::now() + 60;
     }
-    let _listener = server::Listener::start(socket, h.clone(), tls, host);
+    let listener = server::Listener::start(socket, h.clone(), host);
+    listener.control.normal(Some(tls));
     let get = |path: &str| http.get(format!("{origin}/{path}"));
     let post = |path: &str| {
         http.post(format!("{origin}/{path}"))
@@ -419,31 +351,4 @@ fn local_router_hint_omits_virtual_interfaces() {
         Ipv4Addr::new(100, 64, 1, 5)
     );
     assert_eq!(interface_targets(&sample), vec![ip]);
-}
-#[tokio::test]
-async fn changes_during_preview_leave_the_original_link_untouched() {
-    let (url, cloud, task) = cloud().await;
-    ENDPOINT
-        .scope(url, async {
-            let h = crate::phone::tests::service();
-            let mut f = form();
-            f.local_port = reserve(0).await.unwrap().local_addr().unwrap().port();
-            h.state.lock().await.vault.paired = Some("original".into());
-            let plan = prepare(&h, f).await.unwrap();
-            cloud.lock().unwrap().row = Some(json!({"RR":"siri","Type":"CNAME"}));
-            assert!(activate(&h, &plan.id).await.is_err());
-            let s = h.state.lock().await;
-            assert!(s.vault.direct.is_none());
-            assert_eq!(s.vault.paired.as_deref(), Some("original"));
-            assert!(
-                cloud
-                    .lock()
-                    .unwrap()
-                    .ops
-                    .iter()
-                    .all(|op| op == "DescribeDomainRecords")
-            );
-        })
-        .await;
-    task.abort();
 }
