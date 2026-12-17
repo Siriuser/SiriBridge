@@ -105,6 +105,18 @@ pub async fn configure(h: Host<'_>, address: String) -> Result<()> {
     Ok(())
 }
 
+// Keep private DNS and health requests out of the system's HTTP / SOCKS proxy.
+// The provider and the login flow continue to use the regular system client.
+fn tailnet_client(builder: reqwest::ClientBuilder) -> Result<reqwest::Client> {
+    builder
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(25))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|_| "无法创建私网连接。".into())
+}
+
 #[tauri::command]
 pub async fn check_address(h: Host<'_>) -> Result<()> {
     let addr = {
@@ -112,23 +124,33 @@ pub async fn check_address(h: Host<'_>) -> Result<()> {
         s.phone.ready = false;
         normalize(&s.vault.address)?
     };
-    let msg = "未能通过私有地址访问本机。请确认 Tailscale Serve 指向正确端口。";
-    let resp = h
-        .http
+    let response = tailnet_client(reqwest::Client::builder().https_only(true))?
         .get(format!("{addr}/health"))
-        .timeout(Duration::from_secs(8))
         .send()
         .await
-        .map_err(|_| msg)?
+        .map_err(|e| {
+            if e.is_timeout() {
+                "私网连接超时。首次签发 HTTPS 证书可能较慢，请稍后再试。"
+            } else {
+                "无法直连私网。请检查 Tailscale、MagicDNS 和 HTTPS 证书。"
+            }
+        })?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "私网返回 HTTP {}。请核对 Serve 转发端口。",
+            response.status().as_u16()
+        ));
+    }
+    let resp = response
         .json::<Value>()
         .await
-        .map_err(|_| msg)?;
+        .map_err(|_| "私网回复格式异常，请检查 Serve 目标是否为 SiriBridge。")?;
     if resp["service"] != "SiriBridge" || resp["instance"] != h.instance {
-        return Err(msg.into());
+        return Err("该地址没有指向当前 SiriBridge 实例，请核对地址和转发端口。".into());
     }
     let mut s = h.state.lock().await;
     if s.vault.address != addr {
-        return Err(msg.into());
+        return Err("地址已变更，请重新检查连接。".into());
     }
     s.phone.ready = true;
     Ok(())
@@ -145,6 +167,9 @@ pub async fn pair(h: Host<'_>) -> Result<String> {
     }
     if !h.listening.load(Ordering::Relaxed) {
         return Err("本机端口未就绪".into());
+    }
+    if !s.phone.ready {
+        return Err("请先检查私网连接。".into());
     }
     let addr = normalize(&s.vault.address)?;
     let link = format!("{addr}/SiriBridge.sgmodule");

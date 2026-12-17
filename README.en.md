@@ -4,7 +4,7 @@
 
 SiriBridge is a personal Tauri 2 app for macOS. It connects the Qwen extension in Siri on your iPhone to your authorized ChatGPT plan through a private Mac. Inference runs at OpenAI. No local model, API key, NAS, public host or router port forwarding is required.
 
-**v0.1.0 preview.** Start with non-sensitive text. Your iPhone must already support and use the Qwen extension. Changes to iOS, Qwen or Shadowrocket may break the integration. SiriBridge cannot enable unavailable Apple Intelligence features.
+**v0.1.1 preview.** Start with non-sensitive text. Your iPhone must already support and use the Qwen extension. Changes to iOS, Qwen or Shadowrocket may break the integration. SiriBridge cannot enable unavailable Apple Intelligence features.
 
 ## Try it
 

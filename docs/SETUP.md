@@ -13,7 +13,7 @@
 1. 安装 [Tailscale 官方 macOS 客户端](https://tailscale.com/docs/install/mac)，按系统提示允许其网络扩展和 VPN 配置。登录自己的私网。以下命令使用官网独立版的可执行路径。
 2. 在 [Machines](https://login.tailscale.com/admin/machines) 更改机器名称，确保它不含个人信息。在 [DNS](https://login.tailscale.com/admin/dns) 中确认 MagicDNS 和 HTTPS Certificates 已启用。[证书透明度日志会公开申请证书的域名](https://tailscale.com/docs/how-to/set-up-https-certificates)，包括机器名和尾网 DNS 名。介意此公开记录时，请勿签发。
 3. 按 [Tailscale 访问控制文档](https://tailscale.com/docs/features/access-control) 限制只有自己的测试设备能访问 Mac 的 TCP 443。注意检查已有的宽泛放行规则。不要启用 Funnel 或配置路由器端口转发。
-4. 先确认本机服务可用，再查看已有的私网转发配置。
+4. 先确认本机服务可用，再查看已有的私网转发配置。自 v0.1.1 起，客户端的私网检查直连 Tailscale，不经系统 HTTP 或 SOCKS 代理。ChatGPT 继续使用原有网络设置。
 
 ```sh
 TS=/Applications/Tailscale.app/Contents/MacOS/Tailscale

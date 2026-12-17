@@ -5,6 +5,39 @@ use tokio::sync::{Mutex, Semaphore};
 
 const ADDRESS: &str = "https://mini.example.ts.net";
 
+#[tokio::test]
+async fn private_checks_ignore_proxies_and_refuse_redirects() {
+    use axum::response::Redirect;
+    let sock = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let addr = sock.local_addr().unwrap();
+    // Reserve a second loopback port that will never respond to proxy requests.
+    let proxy = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let proxy_address = format!("http://{}", proxy.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let router = Router::new()
+            .route("/health", get(|| async { "ok" }))
+            .route("/next", get(|| async { Redirect::temporary("/health") }));
+        axum::serve(sock, router).await.unwrap()
+    });
+    let builder = reqwest::Client::builder().proxy(reqwest::Proxy::all(proxy_address).unwrap());
+    let client = tailnet_client(builder).unwrap();
+    let health = client
+        .get(format!("http://{addr}/health"))
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(health.text().await.unwrap(), "ok");
+    let next = client
+        .get(format!("http://{addr}/next"))
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(next.status(), StatusCode::TEMPORARY_REDIRECT);
+    server.abort();
+}
+
 fn service() -> Service {
     Arc::new(Hub {
         http: reqwest::Client::builder().no_proxy().build().unwrap(),

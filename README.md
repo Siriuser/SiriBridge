@@ -4,7 +4,7 @@
 
 在自己的 iPhone 上请 Siri 问千问，让 Mac 使用本人授权的 ChatGPT 订阅回答。Mac 运行 Tauri 2 客户端，模型推理在 OpenAI 完成。无需 API 密钥、独立服务器、NAS、端口映射或公网域名。
 
-**v0.1.0 预览版**，适合先用无敏感信息的文字测试。需要 iPhone 本身已有可用的千问扩展、支持内置 Tailscale 的 Shadowrocket，以及一台保持唤醒的 Mac。该模块依赖第三方请求格式，系统或应用更新可能使其失效。它无法启用设备原本没有的 Apple 智能功能。
+**v0.1.1 预览版**，适合先用无敏感信息的文字测试。需要 iPhone 本身已有可用的千问扩展、支持内置 Tailscale 的 Shadowrocket，以及一台保持唤醒的 Mac。该模块依赖第三方请求格式，系统或应用更新可能使其失效。它无法启用设备原本没有的 Apple 智能功能。
 
 [在 iPhone 上测试](docs/SETUP.md) · [安全报告](SECURITY.md) · [手机模块源码](modules/shadowrocket/request.js)
 
