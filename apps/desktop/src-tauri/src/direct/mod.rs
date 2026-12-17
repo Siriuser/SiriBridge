@@ -191,10 +191,40 @@ pub fn status(s: &Live) -> Status {
     }
 }
 
+fn public_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    !ip.is_loopback()
+        && !ip.is_private()
+        && !ip.is_link_local()
+        && !ip.is_documentation()
+        && a > 0
+        && a < 224
+        && !(a == 100 && (64..128).contains(&b))
+        && !(a == 198 && (18..20).contains(&b))
+        && !(a == 192 && b == 0 && c == 0)
+        && !(a == 192 && b == 88 && c == 99)
+}
+
+fn dns_warning(ips: &[Ipv4Addr]) -> Option<&'static str> {
+    if ips
+        .iter()
+        .any(|ip| matches!(ip.octets(), [198, 18 | 19, _, _]))
+    {
+        Some(
+            "本机返回了保留地址，可能来自 Clash 的 Fake-IP。请用云解析控制台或 DDNS 只读预检核对目标 A 记录。",
+        )
+    } else if ips.iter().any(|ip| !public_ipv4(*ip)) {
+        Some("本机返回了非公网地址。请在云解析控制台核对目标 A 记录。")
+    } else {
+        None
+    }
+}
+
 #[derive(Serialize)]
 pub struct Preview {
     address: String,
     ips: Vec<Ipv4Addr>,
+    warning: Option<&'static str>,
 }
 #[tauri::command]
 pub async fn direct_preview(address: String) -> Result<Preview> {
@@ -217,6 +247,7 @@ pub async fn direct_preview(address: String) -> Result<Preview> {
     }
     Ok(Preview {
         address: form.origin(),
+        warning: dns_warning(&ips),
         ips,
     })
 }

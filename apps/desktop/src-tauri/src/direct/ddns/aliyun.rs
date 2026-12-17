@@ -1,6 +1,6 @@
 //! Only two AliDNS operations are used. The HTTP client and endpoints are
 //! independent of the user-configurable model gateway and HTTPS listener.
-use super::super::Form;
+use super::super::{Form, public_ipv4};
 use super::{CHANGED, Keys, Result};
 use hmac::{Hmac, Mac};
 use reqwest::Client;
@@ -238,7 +238,7 @@ pub async fn update(http: &Client, keys: &Keys, current: &Record, ip: Ipv4Addr) 
     if current.ip == ip {
         return Ok(());
     }
-    if !public(ip) {
+    if !public_ipv4(ip) {
         return Err(UNEXPECTED.into());
     }
     let out = rpc(
@@ -259,19 +259,6 @@ pub async fn update(http: &Client, keys: &Keys, current: &Record, ip: Ipv4Addr) 
         return Err(CHANGED.into());
     }
     Ok(())
-}
-fn public(ip: Ipv4Addr) -> bool {
-    let [a, b, c, _] = ip.octets();
-    !ip.is_loopback()
-        && !ip.is_private()
-        && !ip.is_link_local()
-        && !ip.is_documentation()
-        && a > 0
-        && a < 224
-        && !(a == 100 && (64..128).contains(&b))
-        && !(a == 198 && (18..20).contains(&b))
-        && !(a == 192 && b == 0 && c == 0)
-        && !(a == 192 && b == 88 && c == 99)
 }
 async fn lookup(http: &Client, url: &str) -> Result<Ipv4Addr> {
     let err = "未获取到公网 IPv4，请检查网络及代理分流。";
@@ -296,7 +283,7 @@ async fn lookup(http: &Client, url: &str) -> Result<Ipv4Addr> {
         .trim()
         .parse::<Ipv4Addr>()
         .map_err(|_| err)?;
-    if !public(ip) {
+    if !public_ipv4(ip) {
         return Err(err.into());
     }
     Ok(ip)
@@ -349,7 +336,7 @@ mod signing_tests {
             [172, 16, 0, 1],
             [224, 0, 0, 1],
         ] {
-            assert!(!public(Ipv4Addr::from(addr)));
+            assert!(!public_ipv4(Ipv4Addr::from(addr)));
         }
     }
 }

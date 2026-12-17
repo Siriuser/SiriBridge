@@ -1,12 +1,12 @@
 # HTTPS 直连
 
-SiriBridge 0.4.0 只需要一个已解析的域名。手机通过 Shadowrocket 直连家中 Mac，无需 Tailscale。域名解析可继续由已有更新器维护，也可选择让这台 Mac 接手阿里云 DDNS。
+SiriBridge 0.4.1 只需要一个已解析的域名。手机通过 Shadowrocket 直连家中 Mac，无需 Tailscale。域名解析可继续由已有更新器维护，也可选择让这台 Mac 接手阿里云 DDNS。
 
 ## 先做只读检查
 
 在 Mac 打开 **iPhone 接入 → HTTPS 直连**，填入现有域名，例如 `siri.example.com`，点击 **检查解析**。应用通过系统 DNS 查询 IPv4 地址。对照光猫 WAN 地址，确认是家中的公网 IPv4。只做检查时就停在这里。
 
-- 查询成功只表示当前 Mac 能解析该名称。路由器的内网解析、代理或 TUN 的虚拟地址都可能影响结果。若不一致，先核对 DNS 和出口。
+- 查询成功只表示当前 Mac 能解析该名称。路由器的内网解析、代理或 TUN 的虚拟地址都可能影响结果。若提示本机返回保留地址，可能是 [Clash Fake-IP](https://wiki.metacubex.one/config/dns/#fake-ip-filter)。可在现有配置的 `fake-ip-filter` 排除入口和别名目标，或直接核对云解析控制台的 A 记录。无需为此关闭整个 TUN。
 - 可以为 SiriBridge 使用单独的域名。确认域名属于你，解析已对外生效，且没有指向其他主机或不可达的 IPv6 记录。公信证书申请会将域名写入[证书透明度日志](https://letsencrypt.org/docs/ct-logs/)。
 
 ## 可选的阿里云 DDNS

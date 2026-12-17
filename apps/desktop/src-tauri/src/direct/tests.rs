@@ -352,3 +352,19 @@ fn local_router_hint_omits_virtual_interfaces() {
     );
     assert_eq!(interface_targets(&sample), vec![ip]);
 }
+
+#[test]
+fn dns_preview_distinguishes_fake_ip_and_local_from_public_answers() {
+    let wan = Ipv4Addr::new(8, 8, 8, 8);
+    assert_eq!(dns_warning(&[wan]), None);
+    for b in [18, 19] {
+        let synthetic = Ipv4Addr::new(198, b, 0, 42);
+        assert!(!public_ipv4(synthetic));
+        assert!(dns_warning(&[wan, synthetic]).unwrap().contains("Fake-IP"));
+    }
+    assert!(
+        dns_warning(&[Ipv4Addr::LOCALHOST])
+            .unwrap()
+            .contains("非公网")
+    );
+}

@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import {onMounted,ref} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
-import {Globe2,LoaderCircle,Check,ArrowUpRight} from 'lucide-vue-next'
+import {Globe2,LoaderCircle,Check,ArrowUpRight,TriangleAlert} from 'lucide-vue-next'
 import DdnsPanel, { type DdnsStatus } from './DdnsPanel.vue'
 export type DirectStatus = {
   enabled:boolean; listening:boolean; busy:boolean; issue:string|null
   address:string; localPort:number; expires:number; renewAt:number
 }
-type Preview={address:string;ips:string[]}
+type Preview={address:string;ips:string[];warning:string|null}
 const props=defineProps<{status:DirectStatus;ddns:DdnsStatus}>()
 const emit=defineEmits<{changed:[]}>()
 const address=ref(props.status.address || props.ddns?.service || '')
@@ -56,8 +56,11 @@ async function run(mode:'check'|'start'|'stop'){
       </div>
       <p v-if="!preview" class="sub">「检查解析」只查询本机 DNS，无需密钥，不会修改解析或打开端口。</p>
       <template v-else>
-        <div class="success"><Check/>已解析到 <code>{{preview.ips.join(' · ')}}</code></div>
-        <p class="sub">请核对与家中公网地址一致。证书签发后域名将公开。点击「启用 HTTPS 直连」即表示同意
+        <div v-if="preview.warning" class="caution" role="status">
+          <TriangleAlert/><div>本机解析 <code>{{preview.ips.join(' · ')}}</code><br>{{preview.warning}}</div>
+        </div>
+        <div v-else class="success"><Check/>已解析到 <code>{{preview.ips.join(' · ')}}</code></div>
+        <p class="sub">请核对云端记录与家中公网地址一致。证书签发后域名将公开。点击「启用 HTTPS 直连」即表示同意
           <button type="button" class="link" @click="invoke('subscriber_agreement')">Let’s Encrypt 订户协议 <ArrowUpRight/></button>。</p>
       </template>
     </form>
@@ -76,6 +79,8 @@ async function run(mode:'check'|'start'|'stop'){
 label{font-size:13px;font-weight:550}
 .notice,.cmd{margin-bottom:14px}
 .entry+.success{margin-top:14px}
+.caution{display:flex;align-items:flex-start;gap:10px;margin-top:14px;padding:12px 14px;border-radius:10px;background:#fff6e6;color:#875413;font-size:13px;line-height:1.65}
+.caution svg{width:16px;height:16px;margin-top:2px}
 .forward{display:flex;align-items:center;gap:12px;background:#f7f7fc;border:1px solid #eeeef7;padding:14px;border-radius:11px;font-size:13px;margin-top:20px;flex-wrap:wrap}
 .forward span{color:var(--accent)}
 .forward b{font-weight:550}
