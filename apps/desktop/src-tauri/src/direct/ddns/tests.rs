@@ -184,6 +184,64 @@ async fn disabled_and_preview_never_modify_dns_or_save_credentials() {
 }
 
 #[tokio::test]
+async fn probe_reports_the_failed_service_and_stage_without_response_or_ip() {
+    let app = Router::new()
+        .route(
+            "/first",
+            get(|| async { (axum::http::StatusCode::FORBIDDEN, "private example") }),
+        )
+        .route("/second", get(|| async { WAN.to_string() }));
+    let sock = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let addr = sock.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(sock, app).await.unwrap() });
+    let issue = ENDPOINT
+        .scope(format!("http://{addr}"), ddns_probe())
+        .await
+        .err()
+        .unwrap();
+    server.abort();
+    assert!(issue.contains("ipify 返回 HTTP 403") && issue.contains("AWS 成功"));
+    assert!(!issue.contains("private example") && !issue.contains(&WAN.to_string()));
+}
+
+#[tokio::test]
+async fn model_http_client_keeps_its_own_proxy_before_and_after_a_probe() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let calls = Arc::new(AtomicU32::new(0));
+    let count = calls.clone();
+    let proxy = Router::new().fallback(move |url: axum::http::Uri| {
+        let count = count.clone();
+        async move {
+            assert_eq!(url.host(), Some("model.invalid"));
+            count.fetch_add(1, Ordering::SeqCst);
+            "ok"
+        }
+    });
+    let sock = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let addr = sock.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(sock, proxy).await.unwrap() });
+    fixture(|mut h, cloud| async move {
+        Arc::get_mut(&mut h).unwrap().http = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(format!("http://{addr}")).unwrap())
+            .build()
+            .unwrap();
+        let model = || h.http.get("http://model.invalid/chat").send();
+        assert!(model().await.unwrap().status().is_success());
+        activate(&h, SERVICE).await.unwrap();
+        sync(&h, true).await.unwrap();
+        assert!(model().await.unwrap().status().is_success());
+        assert_eq!(cloud.lock().unwrap().probes, 6);
+    })
+    .await;
+    server.abort();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
 async fn egress_probe_does_not_read_aliyun_or_enable_ddns() {
     fixture(|h, cloud| async move {
         let check = ddns_probe().await.unwrap();

@@ -117,7 +117,7 @@ onUnmounted(()=>window.clearInterval(ticker))
     <nav><button v-for="(item,i) in nav" :key="i" :class="{active:i===page}" @click="go(i)"><component :is="item.icon" :size="18"/>{{item.title}}</button></nav>
     <div class="railEnd">
       <button class="mutedLink" @click="action('usage')"><ArrowUpRight :size="16"/>管理用量</button>
-      <div class="machine"><Monitor :size="19"/><div>此 Mac<small>SiriBridge 0.5.0</small></div></div>
+      <div class="machine"><Monitor :size="19"/><div>此 Mac<small>SiriBridge 0.5.1</small></div></div>
     </div>
   </aside>
   <main :key="page">

@@ -27,7 +27,7 @@ mod tests;
 
 const OFFLINE: &str = "没有找到带 IPv4 默认路由的以太网或 Wi-Fi 网卡。请检查 Mac 网络连接。";
 const NO_DNS: &str = "物理网卡没有可用的 IPv4 DNS 服务器，请检查当前网络的 DNS 设置。";
-const LOOKUP: &str = "物理网卡未能解析到公网 IPv4，请检查路由器的 DNS。";
+pub(super) const LOOKUP: &str = "物理网卡未能解析到公网 IPv4，请检查路由器的 DNS。";
 const SWITCHED: &str = "检测期间网卡或网络发生变化，本轮未写入。请重新检查。";
 const BIND: &str = "无法绑定物理网卡，未改用代理。";
 
@@ -219,6 +219,7 @@ impl Path {
         self.bound(Type::STREAM).map_err(|_| BIND)?;
         Client::builder()
             .no_proxy()
+            .user_agent(concat!("SiriBridge/", env!("CARGO_PKG_VERSION")))
             .interface(&self.name)
             .local_address(IpAddr::V4(self.source))
             .dns_resolver(Arc::new(self.clone()))

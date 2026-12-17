@@ -1,6 +1,6 @@
 //! Only two AliDNS operations are used. The HTTP client and endpoints are
 //! independent of the user-configurable model gateway and HTTPS listener.
-use super::super::{Form, public_ipv4};
+use super::super::{Form, physical, public_ipv4};
 use super::{CHANGED, Keys, Result};
 use hmac::{Hmac, Mac};
 use reqwest::Client;
@@ -248,31 +248,52 @@ pub async fn update(http: &Client, keys: &Keys, current: &Record, ip: Ipv4Addr) 
     }
     Ok(())
 }
+// Only surface fixed stage names and HTTP status, never host addresses,
+// provider response bodies or transport errors containing request URLs.
+fn request_failure(e: &reqwest::Error) -> &'static str {
+    use std::error::Error;
+    let mut cause = e.source();
+    while let Some(source) = cause {
+        if source
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|err| err.to_string() == physical::LOOKUP)
+        {
+            return "网卡 DNS 解析失败";
+        }
+        cause = source.source();
+    }
+    if e.is_timeout() {
+        "请求超时"
+    } else if e.is_connect() {
+        "HTTPS 连接失败"
+    } else {
+        "请求未完成"
+    }
+}
+
 async fn lookup(http: &Client, url: &str) -> Result<Ipv4Addr> {
-    let err = "物理网卡无法直连公网 IPv4 检测服务，请检查当前网络及 DNS。";
     let mut response = http
         .get(url)
+        .header("accept", "text/plain")
         .send()
         .await
-        .and_then(|r| r.error_for_status())
-        .map_err(|_| err)?;
+        .map_err(|e| request_failure(&e))?;
     if !response.status().is_success() {
-        return Err(err.into());
+        return Err(format!("返回 HTTP {}", response.status().as_u16()));
     }
     let mut data = Vec::new();
-    while let Some(bytes) = response.chunk().await.map_err(|_| err)? {
+    while let Some(bytes) = response.chunk().await.map_err(|_| "响应读取失败")? {
         if data.len() + bytes.len() > 64 {
-            return Err(err.into());
+            return Err("响应过长".into());
         }
         data.extend_from_slice(&bytes);
     }
     let ip = std::str::from_utf8(&data)
-        .map_err(|_| err)?
-        .trim()
-        .parse::<Ipv4Addr>()
-        .map_err(|_| err)?;
+        .ok()
+        .and_then(|text| text.trim().parse::<Ipv4Addr>().ok())
+        .ok_or("未返回 IPv4")?;
     if !public_ipv4(ip) {
-        return Err(err.into());
+        return Err("返回了非公网地址".into());
     }
     Ok(ip)
 }
@@ -287,11 +308,20 @@ pub async fn public_ip(http: &Client) -> Result<Ipv4Addr> {
         format!("{}/first", super::tests::endpoint()?),
         format!("{}/second", super::tests::endpoint()?),
     );
-    let (a, b) = tokio::try_join!(lookup(http, &urls.0), lookup(http, &urls.1))?;
-    if a != b {
-        return Err("两处检测的公网 IPv4 不一致，已跳过本轮更新，请检查网络出口。".into());
+    let (first, second) = tokio::join!(lookup(http, &urls.0), lookup(http, &urls.1));
+    match (first, second) {
+        (Ok(a), Ok(b)) if a == b => Ok(a),
+        (Ok(_), Ok(_)) => {
+            Err("两处检测的公网 IPv4 不一致，已跳过本轮更新，请检查网络出口。".into())
+        }
+        (a, b) => {
+            let first = a.err().unwrap_or_else(|| "成功".into());
+            let second = b.err().unwrap_or_else(|| "成功".into());
+            Err(format!(
+                "物理网卡检测未通过。ipify {first}，AWS {second}。未写入 DNS。"
+            ))
+        }
     }
-    Ok(a)
 }
 
 #[cfg(test)]
