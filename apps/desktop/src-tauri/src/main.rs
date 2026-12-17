@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 mod auth;
+mod gateway;
+mod memory;
+mod options;
 mod phone;
 mod provider;
 
@@ -34,6 +37,33 @@ struct Hub {
     instance: String,
     ui: Option<tauri::AppHandle>,
 }
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct ValidationStamp {
+    identity: String,
+    model: String,
+    images: bool,
+}
+impl ValidationStamp {
+    fn for_vault(v: &Vault, images: bool) -> Option<Self> {
+        if let Some(p) = v.config.active().ok()? {
+            return Some(Self {
+                identity: p.endpoint.id.clone(),
+                model: p.endpoint.model.clone(),
+                images: p.endpoint.images,
+            });
+        }
+        let reg = v.current()?;
+        if !v.credentials()?.allowed() || v.model.is_empty() {
+            return None;
+        }
+        Some(Self {
+            identity: reg.id.clone(),
+            model: v.model.clone(),
+            images,
+        })
+    }
+}
+
 #[derive(Default)]
 struct Live {
     vault: Vault,
@@ -46,6 +76,25 @@ struct Live {
     phone: phone::Pairing,
 }
 impl Live {
+    fn restore(&mut self) {
+        let Some(saved) = &self.vault.validated else {
+            return;
+        };
+        let Some(current) = ValidationStamp::for_vault(&self.vault, saved.images) else {
+            return;
+        };
+        if current.identity != saved.identity || current.model != saved.model {
+            return;
+        }
+        self.verified = true;
+        if self.vault.config.settings.route.is_empty() {
+            self.models = vec![provider::Model {
+                id: saved.model.clone(),
+                name: saved.model.clone(),
+                images: saved.images,
+            }];
+        }
+    }
     fn store(&mut self, next: Vault) -> Result<()> {
         if let Some(e) = &self.vault_error {
             return Err(e.clone());
@@ -69,6 +118,8 @@ struct Snapshot {
     accounts: Vec<String>,
     active: Option<usize>,
     signed_in: bool,
+    external: bool,
+    route_label: String,
     plan: bool,
     waiting: bool,
     verified: bool,
@@ -94,6 +145,8 @@ async fn status(h: Host<'_>) -> Result<Snapshot> {
         accounts,
         active: vault.active,
         signed_in: vault.credentials().is_some(),
+        external: !vault.config.settings.route.is_empty(),
+        route_label: vault.config.label(),
         plan: vault.credentials().is_some_and(|s| s.allowed()),
         waiting: s.login.is_some(),
         verified: s.verified,
@@ -189,8 +242,12 @@ async fn load_models(h: &Hub) -> Result<()> {
     if !models.iter().any(|m| m.id == s.vault.model) {
         let mut v = s.vault.clone();
         v.model = models[0].id.clone();
+        if v.config.settings.route.is_empty() {
+            v.validated = None;
+            s.verified = false;
+            s.phone.clear();
+        }
         s.store(v)?;
-        s.verified = false;
     }
     s.models = models;
     Ok(())
@@ -209,7 +266,9 @@ async fn select_model(h: Host<'_>, model: String) -> Result<()> {
     }
     let mut v = s.vault.clone();
     v.model = model;
+    v.validated = None;
     s.store(v)?;
+    s.phone.clear();
     s.verified = false;
     s.latency = None;
     Ok(())
@@ -218,31 +277,40 @@ async fn select_model(h: Host<'_>, model: String) -> Result<()> {
 #[tauri::command]
 async fn test_plan(h: Host<'_>) -> Result<String> {
     let _gate = h.access.try_acquire().map_err(|_| BUSY)?;
-    if h.state.lock().await.models.is_empty() {
+    let external = h.state.lock().await.vault.config.active()?.cloned();
+    if external.is_none() && h.state.lock().await.models.is_empty() {
         load_models(&h).await?
     }
-    let (access, model) = {
+    {
         let mut s = h.state.lock().await;
         s.verified = false;
-        (s.vault.access(&h.http).await?, s.vault.model.clone())
-    };
+        if s.vault.validated.is_some() {
+            let mut v = s.vault.clone();
+            v.validated = None;
+            s.store(v)?;
+        }
+    }
     let start = Instant::now();
-    let text = provider::ask(
-        &h.http,
-        &access,
-        &model,
-        provider::Question {
-            text: "Reply with only these words: SiriBridge OK",
-            image: None,
-            compose: false,
-        },
-    )
-    .await?;
+    let defaults = options::Settings::default();
+    let probe = provider::Question::probe(&defaults);
+    let reply = if let Some(p) = &external {
+        gateway::ask(&h.http, p, &probe).await?
+    } else {
+        let (access, model) = {
+            let mut s = h.state.lock().await;
+            (s.vault.access(&h.http).await?, s.vault.model.clone())
+        };
+        provider::ask(&h.http, &access, &model, &probe).await?
+    };
     let mut s = h.state.lock().await;
+    let mut v = s.vault.clone();
+    let images = s.models.iter().any(|m| m.id == v.model && m.images);
+    v.validated = ValidationStamp::for_vault(&v, images);
+    s.store(v)?;
     s.verified = true;
     s.latency = Some(start.elapsed().as_millis() as u64);
     s.count += 1;
-    Ok(text.chars().take(160).collect())
+    Ok(reply.answer.chars().take(160).collect())
 }
 
 #[tauri::command]
@@ -256,6 +324,7 @@ async fn disconnect(h: Host<'_>) -> Result<()> {
     v.active = None;
     v.paired = None;
     v.model.clear();
+    v.validated = None;
     s.reset_runtime();
     s.store(v)?;
     if !revoked {
@@ -279,9 +348,10 @@ fn main() {
                 Ok(v) => live.vault = v,
                 Err(e) => live.vault_error = Some(e),
             }
+            live.restore();
             let h = Arc::new(Hub {
                 http: reqwest::Client::builder()
-                    .user_agent("SiriBridge/0.1")
+                    .user_agent(concat!("SiriBridge/", env!("CARGO_PKG_VERSION")))
                     .redirect(reqwest::redirect::Policy::none())
                     .connect_timeout(Duration::from_secs(12))
                     .timeout(Duration::from_secs(65))
@@ -330,6 +400,13 @@ fn main() {
             phone::decide,
             phone::unpair,
             phone::check_only,
+            phone::clear_sessions,
+            options::settings,
+            options::save_settings,
+            options::put_profile,
+            options::delete_profile,
+            options::profile_models,
+            options::balance,
             phone::check_address
         ])
         .build(tauri::generate_context!())

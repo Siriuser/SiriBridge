@@ -85,6 +85,10 @@ pub struct Vault {
     pub model: String,
     #[serde(default)]
     pub welcomed: bool,
+    #[serde(default)]
+    pub config: crate::options::Config,
+    #[serde(default)]
+    pub validated: Option<crate::ValidationStamp>,
 }
 
 impl Default for Vault {
@@ -97,6 +101,8 @@ impl Default for Vault {
             address: String::new(),
             model: String::new(),
             welcomed: false,
+            config: Default::default(),
+            validated: None,
         }
     }
 }
@@ -146,6 +152,7 @@ impl Vault {
             self.model.clear();
             self.welcomed = false;
         }
+        self.validated = None;
         self.active = Some(index);
         Ok(())
     }

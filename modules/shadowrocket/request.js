@@ -35,7 +35,13 @@ function splitText(text, size) {
 	return chunks;
 }
 
+const SIRI_IMAGE_MODEL_ID="zaodian"
 const E = {
+	imageInProgress: "session.response.choices[].items[].image_generator_call.in_progress",
+	imagePrompt: "session.response.choices[].items[].image_generator_call.prompt.done",
+	imageGenerating: "session.response.choices[].items[].image_generator_call.generating",
+	imageAdded: "session.response.choices[].items[].image_generator_call.images[].added",
+	imageCompleted: "session.response.choices[].items[].image_generator_call.completed",
 	sessionCreated: "session.created",
 	responseCreated: "session.response.created",
 	choiceAdded: "session.response.choices[].added",
@@ -65,7 +71,7 @@ const newSessionId = (uuid = randomUUID) => `sess_${uuid()}`;
 function envelope({ continueUrl, now, uuid, session }) {
 	const sessionId = session?.id ?? newSessionId(uuid);
 	const responseId = `resp_${uuid().replaceAll("-", "")}`;
-	const choiceId = `choice_${uuid()}`;
+	const choiceId = session?.choice ?? `choice_${uuid()}`;
 	const createdAt = now();
 	const created = () =>
 		frame(E.sessionCreated, {
@@ -141,19 +147,77 @@ function buildComposeBody({ text: body, refinements, continueUrl, contentKey = "
 	return siri.start() + splitText(body, chunkSize).map(chunk => siri.delta(chunk)).join("") + siri.finish();
 }
 
+function buildSiriImageBody({ url, width, height, prompt, caption, summary, continueUrl, session, now = () => Math.floor(Date.now() / 1000), uuid = randomUUID }) {
+	const shell = envelope({ continueUrl, now, uuid, session });
+	const call = (status, fields) => ({ type: "image_generator_call", image_generator_call: { ...fields, status } });
+	const finished = call("completed", { tool_name: "image_generator", images: [{ url }], prompt });
+	const image = { type: "image_generator_image", image_generator_image: { width, prompt, url, height } };
+	const json = JSON.stringify({ content: caption, suggestions: ["", "", ""], summary });
+	const message = messageItem([image, text(json)]);
+	return (
+		shell.opening() +
+		frame(E.itemAdded, { choice_index: 0, item: call("completed", { images: [], prompt: "" }), index: 0 }) +
+		frame(E.imageInProgress, { item_index: 0, choice_index: 0, item: call("in_progress", { images: [], prompt: "" }) }) +
+		frame(E.imagePrompt, { item_index: 0, choice_index: 0, prompt }) +
+		frame(E.imageGenerating, { item_index: 0, choice_index: 0, item: call("generating", { images: [], prompt }) }) +
+		frame(E.imageAdded, { item_index: 0, image: { url }, choice_index: 0, index: 0 }) +
+		frame(E.imageCompleted, { item_index: 0, choice_index: 0, item: finished }) +
+		frame(E.itemDone, { choice_index: 0, item: finished, index: 0 }) +
+		frame(E.itemAdded, { choice_index: 0, item: messageItem([]), index: 1 }) +
+		frame(E.contentAdded, { item_index: 1, choice_index: 0, index: 0, content: image }) +
+		frame(E.contentDone, { item_index: 1, choice_index: 0, index: 0, content: image }) +
+		frame(E.contentAdded, { item_index: 1, choice_index: 0, index: 1, content: text("") }) +
+		frame(E.delta, { item_index: 1, choice_index: 0, content_index: 1, delta: json }) +
+		frame(E.valueDone, { item_index: 1, choice_index: 0, content_index: 1, value: json }) +
+		frame(E.contentDone, { item_index: 1, choice_index: 0, index: 1, content: text(json) }) +
+		frame(E.itemDone, { choice_index: 0, item: message, index: 1 }) +
+		shell.closing([finished, message], SIRI_IMAGE_MODEL_ID)
+	);
+}
+
 let finished = false
 let kind = "ask"
 let contentKey = "body"
 const resumed = /\/v1\/sessions\/([\w-]+)\/responses/.exec($request.url)
-function reply(answer) {
+const isChoice = v=>typeof v==="string" && /^(?:choice_)?[a-f\d-]{32,36}$/i.test(v)
+function reply(answer, result={}) {
   if (finished) return
-  const session = resumed ? { id: resumed[1], resumed: true } : undefined
+  const newID=/^sess_[a-f\d-]{36}$/i.test(result.session||"") ? result.session : undefined
+  const choice=isChoice(result.choice) ? result.choice : undefined
+  const session = resumed ? {id:resumed[1],resumed:true,choice} : newID ? {id:newID,resumed:false,choice} : undefined
   const opts = { text: String(answer), continueUrl: "https://chatgpt.com/", session }
-  const body = kind === "compose"
-    ? buildComposeBody({ ...opts, contentKey, refinements:["","",""] })
-    : buildSiriBody({ ...opts, summary:"SiriBridge", model: kind==="vision" ? "qwenapp-apple-vqa-siri" : SIRI_MODEL_ID })
-  finished = true
-  $done({ response: {status: 200, headers: {"Content-Type":"text/event-stream; charset=utf-8","Cache-Control":"no-store"}, body} })
+  const refs=(Array.isArray(result.sources)?result.sources:[]).filter(x=>/^https?:\/\//.test(x?.url)).slice(0,10)
+    .map((v,index)=>({type:"url_citation",url_citation:{index,title:v.title||v.url,url:v.url}}))
+  const hints=Array.isArray(result.refinements)&&result.refinements.length===3?result.refinements:["","",""]
+  const summary=Array.from(opts.text.replace(/[*#_`>]/g,"").trim().split(/[。！？!?\n]/)[0]).slice(0,20).join("") || "SiriBridge"
+  let body
+  if (result.picture && result.picture.url?.startsWith(gateway+"/media/")) {
+    body=buildSiriImageBody({...opts,...result.picture,prompt:"绘图",caption:opts.text,summary:"SiriBridge"})
+  } else if (kind==="compose") {
+    body=buildComposeBody({...opts,contentKey,refinements:hints})
+  } else {
+    body=buildSiriBody({...opts,summary,annotations:refs,model:kind==="vision"?"qwenapp-apple-vqa-siri":SIRI_MODEL_ID})
+  }
+  finished=true
+  $done({response:{status:200,headers:{"Content-Type":"text/event-stream; charset=utf-8","Cache-Control":"no-store"},body}})
+}
+
+function draftBefore(items,index) {
+  const prev=items.slice(0,index).filter(x=>x?.type==="message"&&x.message?.role==="assistant").pop()
+  const content=prev?.message.content
+  const raw=typeof content==="string"?content:Array.isArray(content)?content.map(p=>p?.text||"").join(""):""
+  if (!raw || raw.length>24000) return ""
+  try {
+    const object=JSON.parse(raw)
+    if(Array.isArray(object.refinements) && typeof object[contentKey]==="string")return object[contentKey]
+  } catch {}
+  return ""
+}
+function localTime(){
+  const date=new Date()
+  const minutes=-date.getTimezoneOffset()
+  const two=x=>String(x).padStart(2,"0")
+  return new Date(date.valueOf()+minutes*60000).toISOString().slice(0,19)+(minutes>=0?"+":"-")+two(Math.floor(Math.abs(minutes)/60))+":"+two(Math.abs(minutes)%60)
 }
 
 // Only send new headers. Never copy Qwen cookies, account IDs or credentials.
@@ -173,7 +237,7 @@ function networkFailure(error) {
 }
 function post(path, device, data) {
   return new Promise((resolve, reject) => {
-    const headers = {"Content-Type":"application/json","X-SiriBridge":"1"}
+    const headers = {"Content-Type":"application/json","X-SiriBridge":"1","X-SiriBridge-Version":"0.2.1"}
     if (device) headers.Authorization = "Bearer " + device
     const opts = {url:gateway + path, headers, body:JSON.stringify(data),
       "auto-redirect":false,timeout:path==="/siri/ask"?94:9}
@@ -213,15 +277,19 @@ async function run() {
   const group = String(body?.configuration?.response_configuration_group_id || "")
   if (/^WritingTools/i.test(agent)||/^compose/i.test(group)) {
     kind="compose"
-    if (body?.response_format?.json_schema?.content_property==="content") contentKey="content"
+    const field=body?.response_format?.json_schema?.content_property
+    if (typeof field==="string"&&/^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(field)&&field!=="refinements") contentKey=field
   } else if (/^VisualIntelligence/i.test(agent)||/visualintelligence/i.test(group)) kind="vision"
   else if (!/^Siri\b/i.test(agent)&&!/^siri\./i.test(group)) return reply("SiriBridge 暂不支持该请求。")
   stage="读取手机配对信息"
+  let features={}, status={}
   let key = $persistentStore.read(storageKey)
   if (key) {
     if(typeof key!=="string" || !/^[a-zA-Z0-9_-]{43}$/.test(key)) return reply("设备凭证格式异常，请撤销后重新配对。")
     stage="校验设备"
     const r=await checkDevice(key)
+    features=r.value.features||{}
+    status=r.value.status||{}
     if (r.status===401) { key=""; $persistentStore.write("",storageKey) }
     else if (r.value.code) return reply("请在 Mac 上核对配对码 " + r.value.code + "，确认后重新提问。")
     else if (r.status!==200 || r.value.paired!==true) return reply("SiriBridge 无法验证设备。")
@@ -237,7 +305,9 @@ async function run() {
     return reply("配对码 " + r.value.code + "。请在 Mac 上确认后重新提问。本次问题未发送。")
   }
   stage="读取本轮问题"
-  // Single turn. Do not replay prior messages or media from the client.
+  // Only a setting made by the owner may pass through to the native extension.
+  if (features[kind]===false) {finished=true;return $done({})}
+  // Mac holds the history. Never copy user headers or replay media in older messages.
   const items = Array.isArray(body?.input) ? body.input : []
   const last = items.filter(x=>x?.type==="message" && x.message?.role==="user").pop()
   if (!last) return reply("没有识别到问题，请重试。")
@@ -256,15 +326,32 @@ async function run() {
   if (kind==="ask") data.text=data.text.replace(/^\s*(?:(?:嘿|Hey)\s*Siri[,， ]*)?(?:帮我)?(?:问问|询问|问|让|请|用)(?:通义)?千问[，,、：:\s]*/i,"").trim()
   if (!data.text && !data.image) return reply("请再说一次你的问题。")
   if (kind==="ask" && !data.image && /^(?:请)?(?:桥接自检|SiriBridge\s*自检)[。！!？?，,.\s]*$/i.test(data.text))
-    return reply("SiriBridge 0.1.3 自检通过。设备已配对，本次未调用模型。")
+    return reply("SiriBridge 0.2.1 自检通过。设备已配对，本次未调用模型。")
+  if (kind==="ask" && !data.image && /^(?:请)?(?:桥接状态|SiriBridge\s*状态)[。！!？?，,.\s]*$/i.test(data.text))
+    return reply("SiriBridge 已连接。"+(status.verified?"模型已验证。":"请在 Mac 验证模型。")+
+      (status.memory?"连续对话已开启，当前有 "+(status.sessions||0)+" 段对话。":"已关闭连续对话。")+
+      (features.vision&&status.automatic?"识图自动处理。":"")+(features.draw?"绘图已开启。":"绘图已关闭。"))
+  const draft=kind==="compose"&&!resumed?draftBefore(items,items.lastIndexOf(last)):""
+  if (draft) data.text="上次的正文：\n"+draft+"\n这次的修改要求：\n"+data.text
+  if ((kind==="ask"||kind==="vision")&&features.draw===true) {
+    if (kind==="ask" && /^(?:请|帮我|请帮我)?(?:画一|画个|画张|画出|生成一[张幅]|生成图片|绘制|创作一幅|draw\b|generate (?:an? )?image\b)/i.test(data.text)) data.kind=data.image?"edit":"draw"
+    else if (/^(?:请|帮我|请帮我)?(?:改图|修改这张图|把这张图|编辑图片|改成一张|edit (?:this |the )?image\b)/i.test(data.text)) data.kind="edit"
+  }
+  // Some Visual Intelligence clients carry a choice instead of the original
+  // session in the path. Only forward references matching our own wire format.
+  const previous=[body.previous_choice_id,body.configuration?.previous_choice_id,last.previous_choice_id,last.message?.previous_choice_id].find(isChoice)
+  if (previous) data.previous=previous
+  const inlineSession=body.session_id || body.configuration?.session_id
+  data.session=resumed?resumed[1]:/^sess_[a-f\d-]{36}$/i.test(inlineSession||"")?inlineSession:"new"
+  data.clock=localTime()
   stage="提交问题"
   sent=true
   const r=await post("/siri/ask",key,data)
-  reply(r.value.answer || r.value.error || "本次未取得回答。")
+  reply(r.value.answer || r.value.error || "本次未取得回答。",r.value)
 }
 run().catch(err=>{
   const detail=err?.[expectedFailure] ? err.reason : "手机脚本执行异常"
   const note=sent ? "请查看 Mac 最近成功时间，本次未自动重发。" : "本次问题未提交给 Mac。"
-  reply("SiriBridge 0.1.3 "+stage+"失败，"+detail+"。"+note)
+  reply("SiriBridge 0.2.1 "+stage+"失败，"+detail+"。"+note)
 })
 })()

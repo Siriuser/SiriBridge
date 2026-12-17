@@ -2,27 +2,28 @@
 
 [简体中文](README.md) · English
 
-SiriBridge is a personal Tauri 2 app for macOS. It connects the Qwen extension in Siri on your iPhone to your authorized ChatGPT plan through a private Mac. Inference runs at OpenAI. No local model, API key, NAS, public host or router port forwarding is required.
+SiriBridge is a personal Tauri 2 app for macOS. It connects the Qwen extension in Siri on your iPhone to your authorized ChatGPT plan through a private Mac. The Mac manages routing and conversation context. Inference runs in the cloud. The default setup needs no API key, local model, NAS, public host or port forwarding.
 
-**v0.1.4 preview.** Start with non-sensitive text. Your iPhone must already support and use the Qwen extension. Changes to iOS, Qwen or Shadowrocket may break the integration. SiriBridge cannot enable unavailable Apple Intelligence features.
+**v0.2.1 preview** · [Setup and upgrade (Chinese)](docs/SETUP.md) · [Server settings (Chinese)](docs/SERVER.md) · [Phone script](modules/shadowrocket/request.js)
+
+> **Upgrade notice**　This version automatically forwards photos submitted by your paired phone to the selected model. Before using the phone, choose a different policy in **服务策略** if you want to approve photos individually or block them. Verify your model once and update the Shadowrocket module to 0.2.1.
 
 ## Try it
 
-1. Run the Mac app, select **Continue with ChatGPT** and grant plan usage in your browser. Choose a model and select **验证订阅** to send a short, metered test.
-2. Keep the Mac awake. Use [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) to route private HTTPS traffic to `127.0.0.1:17841`. Use a non-identifying machine name before issuing a certificate. Certificates publish the DNS name in public transparency logs. Limit access to your own device. Keep Funnel off.
-3. In **iPhone 接入**, check the private HTTPS origin. Use Shadowrocket's built-in Tailscale, import the module from this Mac, and check the scope of HTTPS decryption. The first request initiates pairing. Compare the six digits on both devices, approve on the Mac, then ask again. Check the last successful request timestamp on the Mac. See the [step-by-step guide in Chinese](docs/SETUP.md).
-4. Closing the window keeps the service running in the menu bar. Quitting stops it. Verify your plan again after relaunching. Switching accounts clears pairing.
+1. Select **Continue with ChatGPT** and grant plan usage in your browser. Choose an image-capable model and select **验证订阅** to send a short, metered test.
+2. Keep your Mac awake, signed in and online. Use [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) to forward private HTTPS to `127.0.0.1:17841`. Pick a non-identifying machine name first. Certificate transparency logs publish DNS names. Limit access to your devices and keep Funnel off.
+3. In **iPhone 接入**, test the private HTTPS origin. Use Shadowrocket's built-in Tailscale. Import the module from your Mac and check the scope of HTTPS decryption. Compare the six digits from the first request and approve pairing once on the Mac.
+4. Ask a question or point Visual Intelligence at a non-sensitive test card. Wait for a reply before asking a follow-up in the same conversation. Check the turn number on the Mac in **会话与活动**.
+5. Closing the window keeps the service in the menu bar. Quitting clears all conversations and stops the listener. Preferences and the last successful verification for the same model and account survive a restart.
 
-## Checking a paired phone
+## Features and data flow
 
-With v0.1.3, select **仅测连接** on the Mac before testing. While enabled, mobile requests stop at the Mac without invoking a model. Updated scripts avoid sending the question to the Mac in this mode. Older scripts can still send the question to your Mac. A spoken phrase alone cannot guarantee a free test. Choose **关闭仅测连接** when you want to resume model calls.
-
-## Scope and risks
-
-- One phone and one active account. Single-turn text, experimental writing and one inline JPEG, PNG or WebP. An image first travels to the Mac. Sending it to OpenAI requires a compatible model and separate approval on the Mac for each request. Image generation and follow-ups that depend on the previous photo are unsupported.
-- The script adds only `prod-yabuli.qianwen.com` to HTTPS decryption and matches specific response paths. Trusting a local root CA has system-wide implications. Review all enabled modules. Unmatched, oversize or unhandled requests may still reach Qwen.
-- The login credentials and a hash of the device secret are in macOS Keychain. Shadowrocket stores the original device credential. Only use trusted scripts. Keep credentials, local configuration, personal hostnames and captures out of this repository.
-- The app does not intentionally log conversations. OpenAI receives authorized inputs. Only the app owner's plan is supported. There is no paid API fallback. Review any extra credit settings in ChatGPT. See the [terms](https://openai.com/policies/sign-in-with-chatgpt-terms/) and [preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations).
+- One paired phone. Separate switches and prompts for Siri Q&A, writing assistance and visual questions. Search with citations is optional and depends on provider support. Select **仅测连接** to stop mobile model calls during connectivity checks.
+- The default policy accepts a single inline JPEG, PNG or WebP automatically. Mac confirmation, automatic one-shot use and text-only mode are alternatives. History stays in memory for 60 idle minutes. The original photo expires 2 minutes after approval, even if you keep asking questions. Configure either value once or set it to 0 to disable its timer. Context is bounded to six conversations with up to twelve exchanges each.
+- Follow-ups may send earlier text and the authorized image to the provider again, using additional quota. After photo expiry only the text remains. The app keeps activity metadata in memory and lets you clear it with the history.
+- Optional HTTPS gateways support multiple API formats and separate drawing and editing models. External calls and drawing start disabled. Failure never triggers a paid API fallback. Gateway credentials stay separate from subscription access. See the [terms](https://openai.com/policies/sign-in-with-chatgpt-terms/) and [preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations).
+- The phone needs a working Qwen extension and Shadowrocket. The module adds only `prod-yabuli.qianwen.com` to HTTPS decryption. Trusting a root CA has system-wide implications. Requests outside the script's scope, over its size limit or disabled in the Mac settings may reach Qwen. The protocol can change with iOS updates.
+- Login credentials, settings, gateway keys and a hash of the phone secret live in macOS Keychain. The device secret lives in Shadowrocket's script storage. Keep personal data, credentials, hostnames and captures out of this repository.
 
 ## Build and check
 

@@ -38,7 +38,7 @@ async fn private_checks_ignore_proxies_and_refuse_redirects() {
     server.abort();
 }
 
-fn service() -> Service {
+pub(super) fn service() -> Service {
     Arc::new(Hub {
         http: reqwest::Client::builder().no_proxy().build().unwrap(),
         state: Mutex::new(Live {
@@ -52,7 +52,7 @@ fn service() -> Service {
     })
 }
 
-fn headers(key: Option<&str>) -> HeaderMap {
+pub(super) fn headers(key: Option<&str>) -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert("x-siribridge", "1".parse().unwrap());
     if let Some(key) = key {
@@ -66,6 +66,9 @@ fn question() -> Json<Input> {
         text: "fixture".into(),
         image: None,
         kind: "ask".into(),
+        session: None,
+        previous: None,
+        clock: None,
     })
 }
 
@@ -249,6 +252,7 @@ async fn image_declined_on_mac_stops_before_model_call() {
         let mut s = hub.state.lock().await;
         s.vault.paired = Some(hash(&key));
         s.vault.model = "fixture".into();
+        s.vault.config.settings.photo_policy = "confirm".into();
         s.models.push(provider::Model {
             id: "fixture".into(),
             name: "test".into(),
@@ -261,7 +265,7 @@ async fn image_declined_on_mac_stops_before_model_call() {
     timeout(Duration::from_secs(2), async {
         loop {
             if let Some((_, tx)) = hub.state.lock().await.phone.approval.take() {
-                tx.send(false).unwrap();
+                assert!(tx.send(Grant::Refuse).is_ok());
                 break;
             }
             tokio::task::yield_now().await;
@@ -325,7 +329,7 @@ async fn module_contains_no_device_credential_or_account_data() {
         if path.ends_with(".sgmodule") {
             assert!(body.contains("DOMAIN,mini.example.ts.net,TAILSCALE"));
             assert!(!body.contains("DOMAIN-SUFFIX"));
-            assert!(body.contains("/client/v1/request.js?v=0.1.3,"));
+            assert!(body.contains("/client/v1/request.js?v=0.2.1,"));
         }
     }
     for path in ["v1/responses", "v1/models", "auth/callback"] {

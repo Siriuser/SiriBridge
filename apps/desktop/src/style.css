@@ -66,7 +66,11 @@ code{font-family:ui-monospace,Menlo,monospace;user-select:text;-webkit-user-sele
 h4{font-size:14px;font-weight:600;margin:21px 0 5px}
 .overlay{position:fixed;inset:0;background:#16172f45;display:grid;place-items:center;z-index:10}
 .dialog{width:390px;box-shadow:0 14px 52px #20174a24}.dialog h3{font-size:18px;margin:0 0 11px}
-.dialog .line{justify-content:flex-end;margin-top:24px}
+.dialog .line{justify-content:flex-end;margin-top:24px;flex-wrap:wrap}
+.dialog:has(.line button:nth-child(3)){width:460px}
+.meters{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.meters>div{background:#f6f5fb;padding:16px;border-radius:12px;color:#686778;font-size:12px}
+.meters strong{display:block;color:#25243a;font-size:20px;font-weight:600;margin-top:8px}.event{display:grid;grid-template-columns:1.1fr 1.5fr 1.2fr 1fr .75fr;align-items:center;padding:14px 0;font-size:13px;color:#666777;border-top:1px solid #ececf1}
+.event b{font-weight:500;color:#25252a}.event>:last-child{text-align:right}
 .spin{animation:rolling 1.15s linear infinite}@keyframes rolling{to{transform:rotate(360deg)}}
 @media(max-width:955px){.frame{grid-template-columns:182px 1fr}main{padding:0 25px 22px}.hero{padding:26px}.hero p{max-width:66%}.block{padding:20px}}
 @media(max-height:680px){header{padding-top:27px;padding-bottom:20px}.hero{padding-block:23px}.sectionHead{margin-top:20px}.rows button{padding-block:14px}}

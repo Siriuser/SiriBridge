@@ -50,6 +50,7 @@ async function simulate({
   },{timeout:1000})
   await new Promise(resolve=>setImmediate(resolve))
   assert.equal(completions.length,1)
+  if(!completions[0].response)return {passthrough:true,calls}
   const {response} = completions[0]
   assert.equal(response.status,200)
   assert.equal(response.headers["Cache-Control"],"no-store")
@@ -66,7 +67,7 @@ async function simulate({
   const last = frames.at(-1)
   assert.equal(last.type,"session.response.done")
   assert.equal(last.payload.choices[0].status,"completed")
-  assert.equal(last.payload.choices[0].output[0].message.content[0].text.value,full)
+  assert.equal(last.payload.choices[0].output.at(-1).message.content.at(-1).text.value,full)
   assert.doesNotMatch(JSON.stringify(calls),/private-cookie|private-auth|private-id/)
   assert.ok(calls.every(c=>c.url.startsWith(gateway+"/") && c.headers["X-SiriBridge"]==="1"))
   assert.ok(!response.body.includes(device))
@@ -77,7 +78,7 @@ test("module restricts the hostname and only matches response endpoints",()=>{
   const config = source("SiriBridge.sgmodule.in")
   const rule = new RegExp(config.match(/pattern=([^,]+),/)[1])
   assert.equal(config.split("hostname = ")[1].trim(),"%APPEND% prod-yabuli.qianwen.com")
-  assert.ok(config.includes("script-path="+gateway+"/client/v1/request.js?v=0.1.3,"))
+  assert.ok(config.includes("script-path="+gateway+"/client/v1/request.js?v=0.2.1,"))
   assert.deepEqual(config.split("\n").filter(l=>l.startsWith("DOMAIN")),["DOMAIN,mini.example.ts.net,TAILSCALE"])
   assert.ok(rule.test(base+"responses") && rule.test(base+"sess_123/responses?test=1"))
   for (const other of [base+"accounts",base+"responses/other","https://example.invalid/v1/sessions/responses"]) {
@@ -114,7 +115,9 @@ test("only the last question and the device's own authorization are forwarded",a
   ]})
   assert.deepEqual(calls.map(c=>c.url),[gateway+"/device/check",gateway+"/siri/ask"])
   assert.ok(calls.every(c=>c.headers.Authorization==="Bearer "+device))
-  assert.deepEqual(JSON.parse(calls[1].body),{kind:"ask",text:"七乘八是多少？"})
+  const {clock,...rest}=JSON.parse(calls[1].body)
+  assert.match(clock,/T\d\d:/)
+  assert.deepEqual(rest,{kind:"ask",text:"七乘八是多少？",session:"new"})
   assert.equal(value.content,"56")
 })
 
@@ -131,7 +134,8 @@ test("writing and visual requests use the expected output field and attachment",
   assert.deepEqual(writing.value,{body:"56",refinements:["","",""]})
   assert.equal(JSON.parse(writing.calls[1].body).kind,"compose")
   const visual=await simulate({agent:"VisualIntelligence/1",input:[message([image(picture),text("这是什么？")])]})
-  assert.deepEqual(JSON.parse(visual.calls[1].body),{kind:"vision",image:picture,text:"这是什么？"})
+  const {clock,...rest}=JSON.parse(visual.calls[1].body)
+  assert.deepEqual(rest,{kind:"vision",image:picture,text:"这是什么？",session:"new"})
   assert.equal(visual.frames.at(-1).payload.model,"qwenapp-apple-vqa-siri")
 })
 
@@ -173,7 +177,7 @@ test("self-test only verifies the device, including after a cold tunnel reconnec
   const cold=await simulate({input:[message("嘿 Siri，询问千问，桥接自检。")],replies:["timeout",[200,{paired:true}]]})
   assert.equal(cold.calls.length,2)
   assert.ok(cold.calls.every(c=>c.url.endsWith("/device/check") && c.body==="{}"))
-  assert.match(cold.value.content,/0.1.3 自检通过/)
+  assert.match(cold.value.content,/0.2.1 自检通过/)
   const normal=await simulate({input:[message("桥接自检是什么意思？")]})
   assert.ok(normal.calls.at(-1).url.endsWith("/siri/ask"))
 })
@@ -204,4 +208,71 @@ test("response objects work, diagnostics do not echo private exceptions or non-J
     assert.doesNotMatch(testCase.value.content,/private-detail/)
     assert.equal(testCase.stored,device)
   }
+})
+
+test("Siri resumes a Mac-issued session and transmits only the new question",async()=>{
+  const session="sess_12345678-1234-4321-abcd-123456789012"
+  const first=await simulate({replies:[[200,{paired:true}],[200,{answer:"blue",session,sources:[{url:"https://example.invalid",title:"reference"},{url:"javascript:void(0)"}]}]]})
+  assert.equal(first.frames[0].payload.id,session)
+  assert.equal(first.frames.at(-1).payload.session_id,session)
+  assert.equal(first.frames.filter(f=>f.type.endsWith("annotations[].added")).length,1)
+  const next=await simulate({agent:"VisualIntelligence/1",path:session+"/responses",input:[message([image(picture)]),message("blue","assistant"),message("What shape?")]})
+  assert.equal(next.frames[0].type,"session.response.created")
+  assert.equal(next.frames.at(-1).payload.session_id,session)
+  const input=JSON.parse(next.calls[1].body)
+  assert.equal(input.session,session)
+  assert.equal(input.text,"What shape?")
+  assert.equal(input.image,undefined)
+  assert.ok(!next.calls[1].body.includes("blue"))
+})
+
+test("writing refinements and an explicit previous draft work without old attachments",async()=>{
+  const prompt=message(JSON.stringify({article:"previous draft",refinements:["1","2","3"]}),"assistant")
+  const edit=await simulate({agent:"WritingTools/1",input:[message([image(picture)]),prompt,message("make formal")],extra:{response_format:{json_schema:{content_property:"article"}}},replies:[[200,{paired:true}],[200,{answer:"edited",refinements:["a","b","c"]}]]})
+  assert.deepEqual(edit.value,{article:"edited",refinements:["a","b","c"]})
+  assert.ok(edit.calls[1].body.includes("previous draft"))
+  assert.ok(!edit.calls[1].body.includes("base64"))
+})
+
+test("only explicit feature settings pass through or use the drawing gateway",async()=>{
+  const input=[message("画一张海报")]
+  const normal=await simulate({input})
+  assert.equal(JSON.parse(normal.calls[1].body).kind,"ask")
+  const native=await simulate({input,replies:[[200,{paired:true,features:{ask:false}}]]})
+  assert.ok(native.passthrough)
+  assert.equal(native.calls.length,1)
+  const url=gateway+"/media/"+"a".repeat(43)
+  const replies=[[200,{paired:true,features:{draw:true}}],[200,{answer:"drawn",picture:{url,width:512,height:512}}]]
+  const draw=await simulate({input,replies})
+  assert.equal(JSON.parse(draw.calls[1].body).kind,"draw")
+  assert.ok(draw.frames.some(f=>f.type.endsWith(".images[].added")&&f.payload.image.url===url))
+  const edit=await simulate({input:[message("改图，把底色改成蓝色")],replies})
+  assert.equal(JSON.parse(edit.calls[1].body).kind,"edit")
+})
+
+test("Visual Intelligence emits the Mac choice and sends only matching-format references on a follow-up",async()=>{
+  const session="sess_12345678-1234-4321-abcd-123456789012"
+  const choice="choice_11223344-1234-4000-abcd-123456789012"
+  const agent="VisualIntelligence/1"
+  const first=await simulate({agent,input:[message([image(picture)])],replies:[[200,{paired:true}],[200,{answer:"blue",session,choice}]]})
+  assert.equal(first.frames.at(-1).payload.choices[0].id,choice)
+  assert.equal(first.frames.find(f=>f.type.endsWith("choices[].added")).payload.choice.id,choice)
+  for(const extra of [{previous_choice_id:choice},{configuration:{previous_choice_id:choice}}]){
+    const follow=await simulate({agent,path:"sess_apple/responses",input:[message("middle?")],extra})
+    const req=JSON.parse(follow.calls.at(-1).body)
+    assert.equal(req.session,"sess_apple")
+    assert.equal(req.previous,choice)
+    assert.equal(req.image,undefined)
+  }
+  const without=await simulate({agent,extra:{previous_choice_id:"invalid",session_id:session}})
+  const data=JSON.parse(without.calls.at(-1).body)
+  assert.equal(data.previous,undefined)
+  assert.equal(data.session,session)
+})
+
+test("paired mobile status stays local and reports the server policy",async()=>{
+  const status={verified:true,memory:true,sessions:2,automatic:true}
+  const res=await simulate({input:[message("问千问，桥接状态")],replies:[[200,{paired:true,status,features:{vision:true,draw:false}}]]})
+  assert.equal(res.calls.length,1)
+  assert.match(res.value.content,/2 段对话.*识图自动处理.*绘图已关闭/)
 })

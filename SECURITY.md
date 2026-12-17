@@ -6,6 +6,8 @@
 
 请勿把令牌、Cookie、私钥、配对二维码、设备标识、私人域名、原始日志、抓包或真实照片提交到仓库、公开讨论区或漏洞报告。若凭证已公开，请先在签发方撤销或轮换，再报告受影响的提交。删除文件无法撤销凭证。
 
+报告涉及图片时，请注明所用的图片授权模式、手机模块版本和是否开启连续对话。绘图临时链接可在私网内访问，请勿发送。网关兼容性问题只需说明接口格式和状态码，不提供真实请求头或服务地址。测试前可在 Mac 的「会话与活动」清空已有上下文，使用不含个人信息的色块图复现。
+
 ## 提交前检查
 
 1. 用合成数据编写测试。把仅用于本机的输入放在已忽略的 `private/` 目录。
@@ -17,5 +19,7 @@
 Use [GitHub private vulnerability reporting](https://github.com/Siriuser/SiriBridge/security/advisories/new) for possible data exposure, unauthorized access, or unexpected billing. Include the affected revision, expected and actual behavior, and a minimal reproduction with synthetic inputs.
 
 Keep credentials, cookies, private keys, pairing codes, device IDs, private hostnames, raw logs, captures, and real photos out of commits, public discussions, and security reports. Revoke or rotate any exposed credential at its issuer before reporting the affected revision.
+
+For photo-related issues, include the policy, module version and whether conversation memory was enabled. Use a synthetic image. Omit temporary media links, provider URLs, headers and gateway credentials.
 
 Keep local-only fixtures under the ignored `private/` directory. Check `git diff --cached` and your commit email before publishing. Ignore rules do not protect files Git already tracks.

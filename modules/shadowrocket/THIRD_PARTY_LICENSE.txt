@@ -1,4 +1,5 @@
-SSE response helpers adapted from SirilLM/siri-llm, src/siri.mjs
+SSE response and image helpers adapted from SirilLM/siri-llm, src/siri.mjs
+https://github.com/SirilLM/siri-llm/blob/23b18610cf9debde62db45addc9675fd23b4b366/src/siri.mjs
 https://github.com/SirilLM/siri-llm/blob/d428f19f56bf3b55dd7b9934a83a5f61dbcf7c18/src/siri.mjs
 
 MIT License
