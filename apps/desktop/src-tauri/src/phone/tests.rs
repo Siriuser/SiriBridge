@@ -145,6 +145,13 @@ async fn credentials_are_bound_to_one_device_and_revocable() {
     }
     let (_, Json(reply)) = check_pair(state.clone(), proof.clone()).await;
     assert_eq!(reply, json!({"paired":true}));
+    {
+        let s = hub.state.lock().await;
+        assert!(s.phone.last_check.is_some());
+        assert!(s.phone.last_seen.is_none());
+        assert!(s.phone.last_success.is_none());
+        assert_eq!(s.count, 0);
+    }
     let unrelated = headers(Some(&auth::random().unwrap()));
     assert_eq!(
         check_pair(state.clone(), unrelated).await.0,
@@ -164,6 +171,48 @@ async fn credentials_are_bound_to_one_device_and_revocable() {
     assert_eq!(
         siri(state, proof, question()).await.0,
         StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn check_only_is_authenticated_and_stops_old_clients_before_inference() {
+    let hub = service();
+    let state = State(hub.clone());
+    let key = auth::random().unwrap();
+    let proof = headers(Some(&key));
+    {
+        let mut s = hub.state.lock().await;
+        s.vault.paired = Some(hash(&key));
+        s.phone.check_only = true;
+        s.verified = false;
+    }
+    assert_eq!(
+        check_pair(state.clone(), headers(None)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        siri(state.clone(), headers(None), question()).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(hub.state.lock().await.phone.last_check.is_none());
+    let (_, Json(reply)) = check_pair(state.clone(), proof.clone()).await;
+    assert_eq!(reply, json!({"paired":true,"checkOnly":true}));
+    let mut legacy = question();
+    legacy.image = Some("data:image/png;base64,iVBORw0KGgo=".into());
+    let (status, Json(answer)) = siri(state.clone(), proof.clone(), legacy).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(answer["answer"].as_str().unwrap().contains("未调用模型"));
+    {
+        let mut s = hub.state.lock().await;
+        assert_eq!(s.count, 0);
+        assert!(s.phone.last_check.is_some());
+        assert!(s.phone.last_seen.is_none() && s.phone.last_success.is_none());
+        assert!(s.phone.approval.is_none());
+        s.phone.check_only = false;
+    }
+    assert_eq!(
+        siri(state, proof, question()).await.0,
+        StatusCode::FORBIDDEN
     );
 }
 
@@ -200,6 +249,7 @@ async fn image_declined_on_mac_stops_before_model_call() {
     assert!(reply["error"].as_str().unwrap().contains("未确认图片"));
     let s = hub.state.lock().await;
     assert!(s.phone.approval.is_none() && s.phone.last_success.is_none());
+    assert!(s.phone.approval_ms.is_some() && s.phone.model_ms.is_none());
 }
 
 #[test]
@@ -246,7 +296,12 @@ async fn module_contains_no_device_credential_or_account_data() {
         assert_eq!(r.headers()["cache-control"], "no-store");
         let body = r.text().await.unwrap();
         assert!(body.contains(ADDRESS));
-        assert!(!body.contains("__BRIDGE__") && !body.contains(&hash(&secret)));
+        assert!(!body.contains("__BRIDGE") && !body.contains(&hash(&secret)));
+        if path.ends_with(".sgmodule") {
+            assert!(body.contains("DOMAIN,mini.example.ts.net,TAILSCALE"));
+            assert!(!body.contains("DOMAIN-SUFFIX"));
+            assert!(body.contains("/client/v1/request.js?v=0.1.3,"));
+        }
     }
     for path in ["v1/responses", "v1/models", "auth/callback"] {
         assert_eq!(get(path).await.unwrap().status(), StatusCode::NOT_FOUND);

@@ -11,7 +11,8 @@ interface Snapshot {
   models:{id:string;name:string;images:boolean}[]
   model:string; latency:number|null; count:number
   phone:{port:number;running:boolean;address:string;paired:boolean;until:number;code:string|null
-    image:string|null;lastSeen:number|null;lastSuccess:number|null;ready:boolean}
+    image:string|null;checkOnly:boolean;approvalMs:number|null;modelMs:number|null
+    lastCheck:number|null;lastSeen:number|null;lastSuccess:number|null;ready:boolean}
 }
 const nav=[{title:'概览',icon:LayoutGrid},{title:'ChatGPT',icon:MessageCircle},{title:'iPhone 接入',icon:Smartphone},{title:'隐私与安全',icon:ShieldCheck}]
 const page=ref(0), s=ref<Snapshot>(), error=ref(''), busy=ref(''), reply=ref(''), qr=ref(''), address=ref(''), time=ref(0), copied=ref(''), selected=ref(-1)
@@ -30,7 +31,7 @@ const deviceLink=computed(()=>phone.value?.address+'/SiriBridge.sgmodule')
 const addressCmd=computed(()=>'tailscale serve --bg '+(phone.value?.port||17841))
 const activeModel=computed(()=>s.value?.models.find(m=>m.id===s.value?.model))
 const heroTitle=computed(()=>waiting.value?'等待浏览器授权':!s.value?.plan?'连接你的 ChatGPT':!s.value?.verified?'验证订阅连接':!paired.value?'连接你的 iPhone':'SiriBridge 已就绪')
-const heroCopy=computed(()=>waiting.value?'请在系统浏览器中完成登录和授权。':!s.value?.plan?'让 Siri 使用你的 ChatGPT 订阅完成问答和写作。':!s.value.verified?'选择可用模型，确认订阅能完成一次真实请求。':!paired.value?'使用私有网络，将 Siri 请求交给这台 Mac。':'请对 Siri 说「问千问，今天适合读什么书？」')
+const heroCopy=computed(()=>phone.value?.checkOnly?'仅测连接已开启，手机提问不会使用模型。请在「iPhone 接入」关闭。':waiting.value?'请在系统浏览器中完成登录和授权。':!s.value?.plan?'让 Siri 使用你的 ChatGPT 订阅完成问答和写作。':!s.value.verified?'选择可用模型，确认订阅能完成一次真实请求。':!paired.value?'使用私有网络，将 Siri 请求交给这台 Mac。':'请对 Siri 说「问千问，今天适合读什么书？」')
 function go(i:number) { page.value=i; error.value=''; modal.value=''; window.scrollTo(0,0) }
 function clock(t:number|null|undefined) {return t?new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false}):'暂无'}
 let ticker:number|undefined, loading=false
@@ -96,7 +97,7 @@ onUnmounted(()=>window.clearInterval(ticker))
     <nav><button v-for="(item,i) in nav" :key="i" :class="{active:i===page}" @click="go(i)"><component :is="item.icon" :size="18"/>{{item.title}}</button></nav>
     <div class="railEnd">
       <button class="mutedLink" @click="action('usage')"><ArrowUpRight :size="16"/>管理用量</button>
-      <div class="machine"><Monitor :size="19"/><div>此 Mac<small>SiriBridge 0.1.1</small></div></div>
+      <div class="machine"><Monitor :size="19"/><div>此 Mac<small>SiriBridge 0.1.3</small></div></div>
     </div>
   </aside>
   <main :key="page">
@@ -172,8 +173,16 @@ onUnmounted(()=>window.clearInterval(ticker))
             <div><p>将模块地址导入「配置 → 模块」，启用后说「嘿 Siri，问千问，测试配对」。首次问题不会发给模型。</p>
             <code>{{deviceLink}}</code><button class="link" @click="copy(deviceLink)"><Copy/>{{copied===deviceLink?'已复制':'复制模块地址'}}</button></div>
           </div>
-          <div v-else-if="paired"><p>请对 Siri 说「问千问，七乘以八是多少？」{{activeModel?.images?'识图需在 Mac 上逐次确认。':'当前模型未声明图片支持。'}}</p>
-          <p class="sub">最近请求 {{clock(phone?.lastSeen)}} ・ 最近成功 {{clock(phone?.lastSuccess)}}</p></div>
+          <div v-else-if="paired">
+          <p v-if="phone?.checkOnly" class="gate"><ShieldCheck/>仅测连接已开启。用 Siri 向千问提问，Mac 不会调用模型。测试后请关闭。</p>
+          <p v-else>手机问答将使用订阅额度。{{activeModel?.images?'识图需在 Mac 上逐次确认。':'当前模型未声明图片支持。'}}</p>
+          <p class="sub">设备校验 {{clock(phone?.lastCheck)}} ・ 最近请求 {{clock(phone?.lastSeen)}} ・ 最近成功 {{clock(phone?.lastSuccess)}}</p>
+          <small v-if="phone&&!phone.checkOnly&&(phone.approvalMs!=null||phone.modelMs!=null)">
+            <span v-if="phone.approvalMs!=null">等待图片确认 {{(phone.approvalMs/1000).toFixed(1)}} 秒　</span>
+            <span v-if="phone.modelMs!=null">模型请求 {{(phone.modelMs/1000).toFixed(1)}} 秒</span>
+          </small>
+          <div class="line"><button :class="phone?.checkOnly?'primary':'plain'" :disabled="!!busy" :aria-pressed="!!phone?.checkOnly" @click="action('check_only',{enabled:!phone?.checkOnly})"><Activity/>{{phone?.checkOnly?'关闭仅测连接':'仅测连接'}}</button>
+          <button class="link end" @click="copy(deviceLink)"><Copy/>{{copied===deviceLink?'已复制':'复制模块地址'}}</button></div></div>
           <p v-else class="sub">完成网络检查后可生成私有模块地址。配对需在 5 分钟内确认。</p>
         </section>
       </template>

@@ -4,7 +4,7 @@
 
 SiriBridge is a personal Tauri 2 app for macOS. It connects the Qwen extension in Siri on your iPhone to your authorized ChatGPT plan through a private Mac. Inference runs at OpenAI. No local model, API key, NAS, public host or router port forwarding is required.
 
-**v0.1.1 preview.** Start with non-sensitive text. Your iPhone must already support and use the Qwen extension. Changes to iOS, Qwen or Shadowrocket may break the integration. SiriBridge cannot enable unavailable Apple Intelligence features.
+**v0.1.3 preview.** Start with non-sensitive text. Your iPhone must already support and use the Qwen extension. Changes to iOS, Qwen or Shadowrocket may break the integration. SiriBridge cannot enable unavailable Apple Intelligence features.
 
 ## Try it
 
@@ -12,6 +12,10 @@ SiriBridge is a personal Tauri 2 app for macOS. It connects the Qwen extension i
 2. Keep the Mac awake. Use [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) to route private HTTPS traffic to `127.0.0.1:17841`. Use a non-identifying machine name before issuing a certificate. Certificates publish the DNS name in public transparency logs. Limit access to your own device. Keep Funnel off.
 3. In **iPhone 接入**, check the private HTTPS origin. Use Shadowrocket's built-in Tailscale, import the module from this Mac, and check the scope of HTTPS decryption. The first request initiates pairing. Compare the six digits on both devices, approve on the Mac, then ask again. Check the last successful request timestamp on the Mac. See the [step-by-step guide in Chinese](docs/SETUP.md).
 4. Closing the window keeps the service running in the menu bar. Quitting stops it. Verify your plan again after relaunching. Switching accounts clears pairing.
+
+## Checking a paired phone
+
+With v0.1.3, select **仅测连接** on the Mac before testing. While enabled, mobile requests stop at the Mac without invoking a model. Updated scripts avoid sending the question to the Mac in this mode. Older scripts can still send the question to your Mac. A spoken phrase alone cannot guarantee a free test. Choose **关闭仅测连接** when you want to resume model calls.
 
 ## Scope and risks
 

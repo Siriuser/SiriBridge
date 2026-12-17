@@ -157,19 +157,54 @@ function reply(answer) {
 }
 
 // Only send new headers. Never copy Qwen cookies, account IDs or credentials.
+let stage = "解析手机请求"
+let sent = false
+const expectedFailure=Symbol("SiriBridge")
+function failure(reason, retryable=false) {
+  return { [expectedFailure]:true,reason,retryable }
+}
+function networkFailure(error) {
+  // Neither the exception nor the URL may be sent to Siri.
+  const hint=String(error || "")
+  if (/certificate|trust|ssl|tls|证书|安全连接/i.test(hint)) return failure("HTTPS 证书或连接异常")
+  if (/timeout|timed out|超时/i.test(hint)) return failure("私网连接超时",true)
+  if (/dns|resolve|host not found|找不到服务器/i.test(hint)) return failure("私网域名解析失败",true)
+  return failure("私有网络未连通",true)
+}
 function post(path, device, data) {
   return new Promise((resolve, reject) => {
     const headers = {"Content-Type":"application/json","X-SiriBridge":"1"}
     if (device) headers.Authorization = "Bearer " + device
-    $httpClient.post({url:gateway + path, headers, body:JSON.stringify(data), timeout:path==="/siri/ask"?94:6},
-      (error,res,body) => {
-        if (error || !res) return reject(new Error("unavailable"))
+    const opts = {url:gateway + path, headers, body:JSON.stringify(data),
+      "auto-redirect":false,timeout:path==="/siri/ask"?94:9}
+    try {
+      $httpClient.post(opts, (error,res,body) => {
+        const status = Number(res?.status || res?.statusCode)
+        if (!Number.isInteger(status) || status<100 || status>599) return reject(networkFailure(error))
+        if (status>=300 && status<400) return reject(failure("已拒绝重定向，请核对私网地址"))
+        if (error && status<400) return reject(networkFailure(error))
         try {
-          const status = Number(res.status || res.statusCode)
-          resolve({status, value:JSON.parse(body)})
-        } catch { reject(new Error("invalid reply")) }
+          const raw=body ?? res.body
+          const value=typeof raw==="string" ? JSON.parse(raw) : raw
+          if(!value || typeof value!=="object" || Array.isArray(value)) throw new Error()
+          if(status>=400 && !value.error) throw new Error()
+          resolve({status,value})
+        } catch {
+          const reason=status===413 ? "附件过大" : status>=400 ? "HTTP "+status : "私网回复格式异常"
+          reject(failure(reason,[502,503,504].includes(status)))
+        }
       })
+    } catch (err) { reject(networkFailure(err)) }
   })
+}
+
+async function checkDevice(key) {
+  // A cold tunnel can take time to reconnect. This check has no prompt or billing side effects.
+  try { return await post("/device/check",key,{}) }
+  catch (err) {
+    if (!err?.retryable) throw err
+    return post("/device/check",key,{})
+  }
 }
 
 async function run() {
@@ -181,19 +216,27 @@ async function run() {
     if (body?.response_format?.json_schema?.content_property==="content") contentKey="content"
   } else if (/^VisualIntelligence/i.test(agent)||/visualintelligence/i.test(group)) kind="vision"
   else if (!/^Siri\b/i.test(agent)&&!/^siri\./i.test(group)) return reply("SiriBridge 暂不支持该请求。")
+  stage="读取手机配对信息"
   let key = $persistentStore.read(storageKey)
   if (key) {
-    const r = await post("/device/check",key,{})
+    if(typeof key!=="string" || !/^[a-zA-Z0-9_-]{43}$/.test(key)) return reply("设备凭证格式异常，请撤销后重新配对。")
+    stage="校验设备"
+    const r=await checkDevice(key)
     if (r.status===401) { key=""; $persistentStore.write("",storageKey) }
     else if (r.value.code) return reply("请在 Mac 上核对配对码 " + r.value.code + "，确认后重新提问。")
-    else if (r.status!==200 || !r.value.paired) return reply("SiriBridge 无法验证设备。")
+    else if (r.status!==200 || r.value.paired!==true) return reply("SiriBridge 无法验证设备。")
+    else if (r.value.checkOnly===true) return reply("SiriBridge 连接正常。Mac 已开启仅测连接，未调用模型。")
   }
   if (!key) {
+    stage="申请配对"
     const r = await post("/device/pair","",{})
-    if (!r.value.device || r.status!==200) return reply(r.value.error || "请在 Mac 上开启配对。")
+    if (r.status!==200 || !/^[a-zA-Z0-9_-]{43}$/.test(r.value.device || "") || !/^\d{6}$/.test(r.value.code || ""))
+      return reply(r.value.error || "请在 Mac 上开启配对。")
+    stage="保存设备凭证"
     if ($persistentStore.write(r.value.device,storageKey)===false) return reply("设备保存失败，请取消后重试。")
     return reply("配对码 " + r.value.code + "。请在 Mac 上确认后重新提问。本次问题未发送。")
   }
+  stage="读取本轮问题"
   // Single turn. Do not replay prior messages or media from the client.
   const items = Array.isArray(body?.input) ? body.input : []
   const last = items.filter(x=>x?.type==="message" && x.message?.role==="user").pop()
@@ -210,10 +253,18 @@ async function run() {
       data.text+=(data.text?"\n":"")+part.text
     } else return reply("暂不支持该附件。")
   }
-  if (kind==="ask") data.text=data.text.replace(/^\s*(?:(?:嘿|Hey)\s*Siri[,， ]*)?(?:帮我)?(?:问问|问|让|请|用)(?:通义)?千问[，,、：:\s]*/i,"").trim()
+  if (kind==="ask") data.text=data.text.replace(/^\s*(?:(?:嘿|Hey)\s*Siri[,， ]*)?(?:帮我)?(?:问问|询问|问|让|请|用)(?:通义)?千问[，,、：:\s]*/i,"").trim()
   if (!data.text && !data.image) return reply("请再说一次你的问题。")
+  if (kind==="ask" && !data.image && /^(?:请)?(?:桥接自检|SiriBridge\s*自检)[。！!？?，,.\s]*$/i.test(data.text))
+    return reply("SiriBridge 0.1.3 自检通过。设备已配对，本次未调用模型。")
+  stage="提交问题"
+  sent=true
   const r=await post("/siri/ask",key,data)
   reply(r.value.answer || r.value.error || "本次未取得回答。")
 }
-run().catch(()=>reply("SiriBridge 未能处理本次请求。请检查配对和私有网络。"))
+run().catch(err=>{
+  const detail=err?.[expectedFailure] ? err.reason : "手机脚本执行异常"
+  const note=sent ? "请查看 Mac 最近成功时间，本次未自动重发。" : "本次问题未提交给 Mac。"
+  reply("SiriBridge 0.1.3 "+stage+"失败，"+detail+"。"+note)
+})
 })()

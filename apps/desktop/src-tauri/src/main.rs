@@ -329,6 +329,7 @@ fn main() {
             phone::pair,
             phone::decide,
             phone::unpair,
+            phone::check_only,
             phone::check_address
         ])
         .build(tauri::generate_context!())

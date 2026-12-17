@@ -13,7 +13,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use siribridge_policy::{Context, Plan, Task};
-use std::{sync::atomic::Ordering, time::Duration};
+use std::{
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
 use subtle::ConstantTimeEq;
 use tokio::{net::TcpListener, sync::oneshot, time::timeout};
 
@@ -29,6 +32,10 @@ pub struct Pairing {
     until: u64,
     pending: Option<(String, String)>,
     approval: Option<(String, oneshot::Sender<bool>)>,
+    check_only: bool,
+    approval_ms: Option<u64>,
+    model_ms: Option<u64>,
+    last_check: Option<u64>,
     last_seen: Option<u64>,
     last_success: Option<u64>,
     next_allowed: u64,
@@ -44,6 +51,10 @@ pub struct Info {
     until: u64,
     code: Option<String>,
     image: Option<String>,
+    check_only: bool,
+    approval_ms: Option<u64>,
+    model_ms: Option<u64>,
+    last_check: Option<u64>,
     last_seen: Option<u64>,
     last_success: Option<u64>,
     ready: bool,
@@ -66,6 +77,10 @@ pub fn info(s: &Live, running: bool) -> Info {
             .as_ref()
             .filter(|(_, tx)| !tx.is_closed())
             .map(|(id, _)| id.clone()),
+        check_only: p.check_only,
+        approval_ms: p.approval_ms,
+        model_ms: p.model_ms,
+        last_check: p.last_check,
         last_seen: p.last_seen,
         last_success: p.last_success,
         ready: p.ready,
@@ -227,6 +242,21 @@ pub async fn unpair(h: Host<'_>) -> Result<()> {
     Ok(())
 }
 
+// No phone endpoint can change this switch. Switching is blocked during an in-flight question.
+#[tauri::command]
+pub async fn check_only(h: Host<'_>, enabled: bool) -> Result<()> {
+    let _permit = h.access.try_acquire().map_err(|_| crate::BUSY)?;
+    let mut s = h.state.lock().await;
+    if s.vault.paired.is_none() {
+        return Err("请先完成设备配对。".into());
+    }
+    s.phone.check_only = enabled;
+    if enabled {
+        s.phone.last_check = None;
+    }
+    Ok(())
+}
+
 fn hash(key: &str) -> String {
     format!("{:x}", Sha256::digest(key.as_bytes()))
 }
@@ -284,8 +314,15 @@ async fn request_pair(State(h): State<Service>, headers: HeaderMap) -> Reply {
 }
 async fn check_pair(State(h): State<Service>, headers: HeaderMap) -> Reply {
     if let Some(proof) = device(&headers) {
-        let s = h.state.lock().await;
+        let mut s = h.state.lock().await;
         if authorized(&s, &proof) {
+            s.phone.last_check = Some(auth::now());
+            if s.phone.check_only {
+                return (
+                    StatusCode::OK,
+                    Json(json!({"paired":true,"checkOnly":true})),
+                );
+            }
             return (StatusCode::OK, Json(json!({"paired":true})));
         }
         if let Some((code, hash)) = &s.phone.pending
@@ -333,6 +370,21 @@ async fn siri(State(h): State<Service>, headers: HeaderMap, Json(input): Json<In
     let Ok(_permit) = h.access.try_acquire() else {
         return error(StatusCode::TOO_MANY_REQUESTS, crate::BUSY);
     };
+    {
+        // Older scripts do not recognize checkOnly and still post the question.
+        // Stop those requests here, before touching model state or approving any image.
+        let mut s = h.state.lock().await;
+        if !authorized(&s, &proof) {
+            return denied();
+        }
+        if s.phone.check_only {
+            s.phone.last_check = Some(auth::now());
+            return (
+                StatusCode::OK,
+                Json(json!({"answer":"SiriBridge 连接正常。Mac 已开启仅测连接，未调用模型。"})),
+            );
+        }
+    }
     let task = match input.kind.as_str() {
         "ask" => Task::Ask,
         "compose" => Task::Compose,
@@ -360,6 +412,8 @@ async fn siri(State(h): State<Service>, headers: HeaderMap, Json(input): Json<In
     }
     s.phone.next_allowed = auth::now() + 2;
     s.phone.last_seen = Some(auth::now());
+    s.phone.approval_ms = None;
+    s.phone.model_ms = None;
     let supports = s.models.iter().any(|m| m.id == s.vault.model && m.images);
     let images = input.image.is_some();
     if images {
@@ -367,6 +421,7 @@ async fn siri(State(h): State<Service>, headers: HeaderMap, Json(input): Json<In
             return error(StatusCode::UNPROCESSABLE_ENTITY, "当前模型未声明支持图片。");
         }
         let (tx, rx) = oneshot::channel();
+        let waiting = Instant::now();
         s.phone.approval = Some((uuid::Uuid::new_v4().to_string(), tx));
         drop(s);
         if let Some(handle) = h.ui.as_ref() {
@@ -376,6 +431,10 @@ async fn siri(State(h): State<Service>, headers: HeaderMap, Json(input): Json<In
             .await
             .is_ok_and(|r| r.unwrap_or(false));
         s = h.state.lock().await;
+        if !authorized(&s, &proof) {
+            return denied();
+        }
+        s.phone.approval_ms = Some(waiting.elapsed().as_millis() as u64);
         s.phone.approval = None;
         if !accepted {
             return error(StatusCode::FORBIDDEN, "未确认图片发送，本次已取消。");
@@ -401,19 +460,22 @@ async fn siri(State(h): State<Service>, headers: HeaderMap, Json(input): Json<In
     };
     drop(s);
     let question = provider::Question {
-        text: if input.text.is_empty() {
-            "请简要描述这张图片。"
+        text: if input.text.trim().is_empty() {
+            "简要识别画面主要内容，保留关键文字或编号，看不清的部分请说明。用一两句话回答，不要使用 Markdown。"
         } else {
             &input.text
         },
         image: input.image.as_deref(),
         compose: task == Task::Compose,
     };
+    let modeling = Instant::now();
     let result = provider::ask(&h.http, &access, &model, question).await;
+    let duration = modeling.elapsed().as_millis() as u64;
     let mut s = h.state.lock().await;
     if !authorized(&s, &proof) {
         return denied();
     }
+    s.phone.model_ms = Some(duration);
     match result {
         Ok(text) => {
             s.count += 1;
@@ -433,7 +495,14 @@ async fn module(State(h): State<Service>) -> impl IntoResponse {
     if addr.is_empty() {
         return (StatusCode::NOT_FOUND, String::new());
     }
+    let Ok(url) = url::Url::parse(addr) else {
+        return (StatusCode::NOT_FOUND, String::new());
+    };
+    let Some(host) = url.host_str() else {
+        return (StatusCode::NOT_FOUND, String::new());
+    };
     let config = include_str!("../../../../modules/shadowrocket/SiriBridge.sgmodule.in")
+        .replace("__BRIDGE_HOST__", host)
         .replace("__BRIDGE__", addr);
     (StatusCode::OK, config)
 }

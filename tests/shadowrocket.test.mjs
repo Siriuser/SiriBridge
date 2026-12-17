@@ -7,7 +7,7 @@ const gateway = "https://mini.example.ts.net"
 const key = "SiriBridgeDevice_v1_mini.example.ts.net"
 const device = "D".repeat(43)
 const base = "https://prod-yabuli.qianwen.com/v1/sessions/"
-const source = file => readFileSync(new URL("../modules/shadowrocket/" + file,import.meta.url),"utf8").replaceAll("__BRIDGE__",gateway)
+const source = file => readFileSync(new URL("../modules/shadowrocket/" + file,import.meta.url),"utf8").replaceAll("__BRIDGE__",gateway).replaceAll("__BRIDGE_HOST__",new URL(gateway).hostname)
 const handler = source("request.js")
 const message = (content,role="user") => ({type:"message",message:{role,content}})
 const image = url => ({type:"image_url",image_url:{url}})
@@ -22,6 +22,7 @@ async function simulate({
   extra = {},
   body = JSON.stringify({ input, ...extra }),
   replies = [[200,{paired:true}],[200,{answer:"56"}]],
+  readThrows = false,
   storageWorks = true
 }={}) {
   const storage = new Map([[key, initial]])
@@ -34,13 +35,15 @@ async function simulate({
   await runInNewContext(handler,{
     $request:request,
     $persistentStore:{
-      read:k=>storage.get(k),
+      read:k=>{ if(readThrows) throw {reason:"private-detail"};return storage.get(k) },
       write:(value,k)=>{ if(storageWorks)storage.set(k,value);return storageWorks }
     },
     $httpClient:{post(opts,callback){
       const reply = replies[calls.length]
       calls.push(JSON.parse(JSON.stringify(opts)))
       if(!reply) return callback("network unavailable")
+      if(typeof reply==="string")return callback(reply)
+      if(reply.raw!==undefined)return callback(null,{status:reply.status},reply.raw)
       callback(null,{status:reply[0]},JSON.stringify(reply[1]))
     }},
     $done:envelope=>completions.push(envelope)
@@ -74,7 +77,8 @@ test("module restricts the hostname and only matches response endpoints",()=>{
   const config = source("SiriBridge.sgmodule.in")
   const rule = new RegExp(config.match(/pattern=([^,]+),/)[1])
   assert.equal(config.split("hostname = ")[1].trim(),"%APPEND% prod-yabuli.qianwen.com")
-  assert.ok(config.includes("script-path="+gateway+"/client/v1/request.js"))
+  assert.ok(config.includes("script-path="+gateway+"/client/v1/request.js?v=0.1.3,"))
+  assert.deepEqual(config.split("\n").filter(l=>l.startsWith("DOMAIN")),["DOMAIN,mini.example.ts.net,TAILSCALE"])
   assert.ok(rule.test(base+"responses") && rule.test(base+"sess_123/responses?test=1"))
   for (const other of [base+"accounts",base+"responses/other","https://example.invalid/v1/sessions/responses"]) {
     assert.ok(!rule.test(other))
@@ -97,7 +101,7 @@ test("pending, failed storage and revoked states never upload questions",async()
   assert.match(waiting.value.content,/654321/)
   const failed=await simulate({initial:"",replies:[[200,{device,code:"123456"}]],storageWorks:false})
   assert.match(failed.value.content,/保存失败/)
-  const revoked=await simulate({replies:[[401,{}],[403,{error:"配对已关闭"}]]})
+  const revoked=await simulate({replies:[[401,{error:"未配对"}],[403,{error:"配对已关闭"}]]})
   assert.equal(revoked.stored,"")
   assert.equal(revoked.value.content,"配对已关闭")
   assert.ok(revoked.calls.every(c=>c.body==="{}"))
@@ -146,9 +150,58 @@ test("unrecognized input and network failures end locally without replay",async(
     assert.equal(result.calls.length,0)
   }
   const down=await simulate({replies:[]})
-  assert.equal(down.calls.length,1)
+  assert.equal(down.calls.length,2)
+  assert.ok(down.calls.every(c=>c.url.endsWith("/device/check") && c.body==="{}"))
   assert.match(down.value.content,/私有网络/)
   const limited=await simulate({replies:[[200,{paired:true}],[429,{error:"额度不足"}]]})
   assert.equal(limited.calls.length,2)
   assert.equal(limited.value.content,"额度不足")
+})
+
+test("Mac check-only mode ignores speech recognition, skips content and never calls inference",async()=>{
+  for (const input of [[message("unrelated dictation")],[message([image(picture),text("unrelated dictation")])]]) {
+    const result=await simulate({input,replies:[[200,{paired:true,checkOnly:true}]]})
+    assert.equal(result.calls.length,1)
+    assert.equal(result.calls[0].url,gateway+"/device/check")
+    assert.equal(result.calls[0].body,"{}")
+    assert.match(result.value.content,/未调用模型/)
+    assert.doesNotMatch(JSON.stringify(result),/unrelated dictation|iVBOR/)
+  }
+})
+
+test("self-test only verifies the device, including after a cold tunnel reconnect",async()=>{
+  const cold=await simulate({input:[message("嘿 Siri，询问千问，桥接自检。")],replies:["timeout",[200,{paired:true}]]})
+  assert.equal(cold.calls.length,2)
+  assert.ok(cold.calls.every(c=>c.url.endsWith("/device/check") && c.body==="{}"))
+  assert.match(cold.value.content,/0.1.3 自检通过/)
+  const normal=await simulate({input:[message("桥接自检是什么意思？")]})
+  assert.ok(normal.calls.at(-1).url.endsWith("/siri/ask"))
+})
+
+test("transient device errors retry once, a question or pair request is never replayed",async()=>{
+  const r=await simulate({replies:[{status:502,raw:"not-json"},[200,{paired:true}],"timeout"]})
+  assert.deepEqual(r.calls.map(c=>c.url.slice(gateway.length)),["/device/check","/device/check","/siri/ask"])
+  assert.match(r.value.content,/提交问题失败.*超时.*未自动重发/)
+  const failed=await simulate({initial:"",replies:["timeout"]})
+  assert.equal(failed.calls.length,1)
+  assert.match(failed.value.content,/申请配对失败/)
+})
+
+test("response objects work, diagnostics do not echo private exceptions or non-JSON bodies",async()=>{
+  const obj=await simulate({replies:[{status:200,raw:{paired:true}},{status:200,raw:{answer:"test"}}]})
+  assert.equal(obj.value.content,"test")
+  const tls=await simulate({replies:["TLS error in private-detail"]})
+  assert.equal(tls.calls.length,1)
+  assert.match(tls.value.content,/校验设备失败.*证书/)
+  const html=await simulate({replies:[{status:200,raw:"<html>private-detail</html>"}]})
+  assert.match(html.value.content,/回复格式异常/)
+  const redirect=await simulate({replies:[{status:302,raw:"private-detail"}]})
+  assert.ok(redirect.calls.every(c=>c["auto-redirect"]===false))
+  assert.match(redirect.value.content,/拒绝重定向/)
+  const storage=await simulate({readThrows:true})
+  assert.match(storage.value.content,/读取手机配对信息失败/)
+  for (const testCase of [tls,html,redirect,storage]) {
+    assert.doesNotMatch(testCase.value.content,/private-detail/)
+    assert.equal(testCase.stored,device)
+  }
 })
