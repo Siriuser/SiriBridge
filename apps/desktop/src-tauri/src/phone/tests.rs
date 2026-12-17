@@ -217,6 +217,31 @@ async fn check_only_is_authenticated_and_stops_old_clients_before_inference() {
 }
 
 #[tokio::test]
+async fn vision_without_an_image_is_not_a_login_or_consent_error() {
+    let hub = service();
+    let key = auth::random().unwrap();
+    {
+        let mut state = hub.state.lock().await;
+        state.vault.paired = Some(hash(&key));
+        state.phone.next_allowed = auth::now() + 5;
+        state.phone.last_seen = Some(100);
+        state.phone.last_success = Some(101);
+        state.phone.model_ms = Some(800);
+    }
+    let mut input = question();
+    input.kind = "vision".into();
+    let (status, Json(reply)) = siri(State(hub.clone()), headers(Some(&key)), input).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(reply["error"].as_str().unwrap().contains("没有收到照片"));
+    let s = hub.state.lock().await;
+    assert_eq!(s.phone.last_seen, Some(100));
+    assert_eq!(s.phone.last_success, Some(101));
+    assert_eq!(s.phone.model_ms, Some(800));
+    assert!(s.phone.approval.is_none());
+    assert_eq!(s.count, 0);
+}
+
+#[tokio::test]
 async fn image_declined_on_mac_stops_before_model_call() {
     let hub = service();
     let key = auth::random().unwrap();

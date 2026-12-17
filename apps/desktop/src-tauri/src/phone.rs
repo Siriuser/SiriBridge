@@ -12,7 +12,7 @@ use qrcode::{QrCode, render::svg};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use siribridge_policy::{Context, Plan, Task};
+use siribridge_policy::{Block, Context, Plan, Task};
 use std::{
     sync::atomic::Ordering,
     time::{Duration, Instant},
@@ -26,6 +26,8 @@ mod tests;
 const SCRIPT: &str = include_str!("../../../../modules/shadowrocket/request.js");
 const SYNC: &str = "先在 Mac 上完成 ChatGPT 订阅验证。";
 const EXPIRED: &str = "配对已过期，请重新开始。";
+const NO_PHOTO: &str =
+    "这条消息没有收到照片。SiriBridge 不保留原图，请重新拍摄并点「询问」，等待首次回答。";
 
 #[derive(Default)]
 pub struct Pairing {
@@ -400,6 +402,11 @@ async fn siri(State(h): State<Service>, headers: HeaderMap, Json(input): Json<In
             "问题太长、内容为空或图片格式不支持。",
         );
     }
+    // Handle a text-only visual follow-up before rate limiting. It must not displace
+    // the timing of the preceding photo or suggest that the account needs reauthorization.
+    if task == Task::AnalyzeImage && input.image.is_none() {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, NO_PHOTO);
+    }
     let mut s = h.state.lock().await;
     if !authorized(&s, &proof) {
         return denied();
@@ -451,8 +458,20 @@ async fn siri(State(h): State<Service>, headers: HeaderMap, Json(input): Json<In
         accepts_images: supports,
         approved_images: images,
     };
-    if siribridge_policy::check(task, images, ctx).is_err() {
-        return error(StatusCode::FORBIDDEN, "设备、订阅或图片权限不足。");
+    if let Err(reason) = siribridge_policy::check(task, images, ctx) {
+        return match reason {
+            Block::MissingImage => error(StatusCode::UNPROCESSABLE_ENTITY, NO_PHOTO),
+            Block::Unpaired => denied(),
+            Block::PlanUnavailable | Block::ConsentRequired => error(StatusCode::FORBIDDEN, SYNC),
+            Block::LimitReached => error(StatusCode::TOO_MANY_REQUESTS, "已达到订阅用量限制。"),
+            Block::UnsupportedTask => error(StatusCode::BAD_REQUEST, "不支持该任务。"),
+            Block::ImageConsentRequired => {
+                error(StatusCode::FORBIDDEN, "请先在 Mac 确认本次图片发送。")
+            }
+            Block::ImagesUnsupported => {
+                error(StatusCode::UNPROCESSABLE_ENTITY, "当前模型未声明支持图片。")
+            }
+        };
     }
     let model = s.vault.model.clone();
     let Ok(access) = s.vault.access(&h.http).await else {

@@ -97,7 +97,7 @@ onUnmounted(()=>window.clearInterval(ticker))
     <nav><button v-for="(item,i) in nav" :key="i" :class="{active:i===page}" @click="go(i)"><component :is="item.icon" :size="18"/>{{item.title}}</button></nav>
     <div class="railEnd">
       <button class="mutedLink" @click="action('usage')"><ArrowUpRight :size="16"/>管理用量</button>
-      <div class="machine"><Monitor :size="19"/><div>此 Mac<small>SiriBridge 0.1.3</small></div></div>
+      <div class="machine"><Monitor :size="19"/><div>此 Mac<small>SiriBridge 0.1.4</small></div></div>
     </div>
   </aside>
   <main :key="page">
@@ -175,7 +175,7 @@ onUnmounted(()=>window.clearInterval(ticker))
           </div>
           <div v-else-if="paired">
           <p v-if="phone?.checkOnly" class="gate"><ShieldCheck/>仅测连接已开启。用 Siri 向千问提问，Mac 不会调用模型。测试后请关闭。</p>
-          <p v-else>手机问答将使用订阅额度。{{activeModel?.images?'识图需在 Mac 上逐次确认。':'当前模型未声明图片支持。'}}</p>
+          <p v-else>手机问答将使用订阅额度。{{activeModel?.images?'识图请点「询问」，在 Mac 确认后等待回答。追问不会复用原图。':'当前模型未声明图片支持。'}}</p>
           <p class="sub">设备校验 {{clock(phone?.lastCheck)}} ・ 最近请求 {{clock(phone?.lastSeen)}} ・ 最近成功 {{clock(phone?.lastSuccess)}}</p>
           <small v-if="phone&&!phone.checkOnly&&(phone.approvalMs!=null||phone.modelMs!=null)">
             <span v-if="phone.approvalMs!=null">等待图片确认 {{(phone.approvalMs/1000).toFixed(1)}} 秒　</span>

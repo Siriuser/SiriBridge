@@ -4,7 +4,7 @@
 
 SiriBridge is a personal Tauri 2 app for macOS. It connects the Qwen extension in Siri on your iPhone to your authorized ChatGPT plan through a private Mac. Inference runs at OpenAI. No local model, API key, NAS, public host or router port forwarding is required.
 
-**v0.1.3 preview.** Start with non-sensitive text. Your iPhone must already support and use the Qwen extension. Changes to iOS, Qwen or Shadowrocket may break the integration. SiriBridge cannot enable unavailable Apple Intelligence features.
+**v0.1.4 preview.** Start with non-sensitive text. Your iPhone must already support and use the Qwen extension. Changes to iOS, Qwen or Shadowrocket may break the integration. SiriBridge cannot enable unavailable Apple Intelligence features.
 
 ## Try it
 
@@ -19,7 +19,7 @@ With v0.1.3, select **仅测连接** on the Mac before testing. While enabled, m
 
 ## Scope and risks
 
-- One phone and one active account. Single-turn text, experimental writing and one inline JPEG, PNG or WebP. An image first travels to the Mac. Sending it to OpenAI requires a compatible model and separate approval on the Mac for each request. No image generation.
+- One phone and one active account. Single-turn text, experimental writing and one inline JPEG, PNG or WebP. An image first travels to the Mac. Sending it to OpenAI requires a compatible model and separate approval on the Mac for each request. Image generation and follow-ups that depend on the previous photo are unsupported.
 - The script adds only `prod-yabuli.qianwen.com` to HTTPS decryption and matches specific response paths. Trusting a local root CA has system-wide implications. Review all enabled modules. Unmatched, oversize or unhandled requests may still reach Qwen.
 - The login credentials and a hash of the device secret are in macOS Keychain. Shadowrocket stores the original device credential. Only use trusted scripts. Keep credentials, local configuration, personal hostnames and captures out of this repository.
 - The app does not intentionally log conversations. OpenAI receives authorized inputs. Only the app owner's plan is supported. There is no paid API fallback. Review any extra credit settings in ChatGPT. See the [terms](https://openai.com/policies/sign-in-with-chatgpt-terms/) and [preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations).
