@@ -64,7 +64,9 @@ node_modules/
 dist/
 coverage/
 .vite/
-src-tauri/gen/
+**/src-tauri/gen/
+.playwright-cli/
+output/playwright/
 *.app/
 *.dmg
 *.pkg

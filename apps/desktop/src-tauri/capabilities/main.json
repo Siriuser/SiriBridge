@@ -1,0 +1,6 @@
+{
+  "identifier": "main-local",
+  "description": "Allow dragging the local management window.",
+  "windows": ["main"],
+  "permissions": ["core:window:allow-start-dragging"]
+}
