@@ -2,6 +2,7 @@
 //! Optional AliDNS updates have a separate lifecycle from this listener.
 mod cert;
 pub mod ddns;
+mod physical;
 mod server;
 #[cfg(test)]
 mod tests;
@@ -225,21 +226,31 @@ pub struct Preview {
     address: String,
     ips: Vec<Ipv4Addr>,
     warning: Option<&'static str>,
+    interface: Option<String>,
 }
 #[tauri::command]
 pub async fn direct_preview(address: String) -> Result<Preview> {
     let form = Form::parse(&address)?;
     let host = form.host();
-    let answers = timeout(Duration::from_secs(8), lookup_host((host.as_str(), 443)))
-        .await
-        .map_err(|_| "域名解析超时，请检查 DNS。")?
-        .map_err(|_| "未解析到域名，请检查 DDNS。")?;
+    let answers = timeout(Duration::from_secs(5), lookup_host((host.as_str(), 443))).await;
     let mut ips = answers
+        .ok()
+        .and_then(|v| v.ok())
+        .into_iter()
+        .flatten()
         .filter_map(|v| match v.ip() {
             std::net::IpAddr::V4(ip) => Some(ip),
             _ => None,
         })
         .collect::<Vec<_>>();
+    let mut interface = None;
+    if (ips.is_empty() || dns_warning(&ips).is_some())
+        && let Ok(path) = physical::Path::current().await
+        && let Ok(real) = path.lookup(&host).await
+    {
+        ips = real;
+        interface = Some(path.name);
+    }
     ips.sort();
     ips.dedup();
     if ips.is_empty() {
@@ -247,6 +258,7 @@ pub async fn direct_preview(address: String) -> Result<Preview> {
     }
     Ok(Preview {
         address: form.origin(),
+        interface,
         warning: dns_warning(&ips),
         ips,
     })

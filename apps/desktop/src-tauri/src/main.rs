@@ -406,6 +406,7 @@ fn main() {
             refresh_models,
             select_model,
             test_plan,
+            ddns::ddns_probe,
             ddns::ddns_preview,
             ddns::ddns_enable,
             ddns::ddns_sync,

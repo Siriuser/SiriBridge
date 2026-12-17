@@ -4,7 +4,7 @@ mod aliyun;
 #[cfg(test)]
 mod tests;
 
-use super::Form;
+use super::{Form, physical::Path};
 use crate::{Host, Live, Result, Service, auth};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -62,6 +62,7 @@ pub struct Runtime {
     busy: bool,
     checked_at: u64,
     attempted: Option<Instant>,
+    interface: Option<String>,
     issue: Option<String>,
 }
 
@@ -72,6 +73,7 @@ pub struct Status {
     service: String,
     target: String,
     ip: Option<Ipv4Addr>,
+    interface: Option<String>,
     checked_at: u64,
     updated_at: u64,
     issue: Option<String>,
@@ -84,6 +86,7 @@ pub fn status(s: &Live) -> Status {
         service: c.map(|v| v.service.clone()).unwrap_or_default(),
         target: c.map(|v| v.record.host.clone()).unwrap_or_default(),
         ip: c.map(|v| v.record.ip),
+        interface: s.ddns.interface.clone(),
         checked_at: s.ddns.checked_at,
         updated_at: c.map_or(0, |v| v.updated_at),
         issue: s.ddns.issue.clone(),
@@ -94,6 +97,7 @@ pub fn status(s: &Live) -> Status {
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
+    interface: String,
     service: String,
     target: String,
     record_id: String,
@@ -101,16 +105,63 @@ pub struct Preview {
     public_ip: Ipv4Addr,
 }
 
-async fn inspect(
-    http: &reqwest::Client,
-    service: &str,
-    keys: &Keys,
-) -> Result<(aliyun::Record, Ipv4Addr)> {
-    let ip = aliyun::public_ip(http).await?;
-    let record = aliyun::read(http, keys, service).await?;
-    Ok((record, ip))
+struct Link {
+    path: Path,
+    http: reqwest::Client,
 }
-async fn prepare(h: &Service, address: &str, keys: Option<Keys>) -> Result<(Preview, Config)> {
+
+async fn path() -> Result<Path> {
+    #[cfg(test)]
+    {
+        Ok(Path::loopback())
+    }
+    #[cfg(not(test))]
+    {
+        Path::current().await
+    }
+}
+
+impl Link {
+    async fn open() -> Result<Self> {
+        let path = path().await?;
+        let http = path.client()?;
+        Ok(Self { path, http })
+    }
+    async fn check(&self) -> Result<()> {
+        self.path.confirm(&path().await?)
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Probe {
+    interface: String,
+    public_ip: Ipv4Addr,
+}
+
+// Does not use the keychain or contact AliDNS.
+#[tauri::command]
+pub async fn ddns_probe() -> Result<Probe> {
+    let link = Link::open().await?;
+    let public_ip = aliyun::public_ip(&link.http).await?;
+    link.check().await?;
+    Ok(Probe {
+        interface: link.path.name,
+        public_ip,
+    })
+}
+async fn inspect(service: &str, keys: &Keys) -> Result<(Link, aliyun::Record, Ipv4Addr)> {
+    let link = Link::open().await?;
+    let ip = aliyun::public_ip(&link.http).await?;
+    let record = aliyun::read(&link.http, keys, service).await?;
+    link.check().await?;
+    Ok((link, record, ip))
+}
+async fn prepare(
+    h: &Service,
+    address: &str,
+    keys: Option<Keys>,
+) -> Result<(Preview, Config, Link)> {
     let service = Form::parse(address)?.host();
     let (keys, previous) = {
         let s = h.state.lock().await;
@@ -127,9 +178,9 @@ async fn prepare(h: &Service, address: &str, keys: Option<Keys>) -> Result<(Prev
         (keys, saved.map(|c| (c.record.id.clone(), c.updated_at)))
     };
     keys.validate()?;
-    let http = aliyun::client()?;
-    let (record, public_ip) = inspect(&http, &service, &keys).await?;
+    let (link, record, public_ip) = inspect(&service, &keys).await?;
     let preview = Preview {
+        interface: link.path.name.clone(),
         service: service.clone(),
         target: record.host.clone(),
         record_id: record.id.clone(),
@@ -148,6 +199,7 @@ async fn prepare(h: &Service, address: &str, keys: Option<Keys>) -> Result<(Prev
             record,
             updated_at,
         },
+        link,
     ))
 }
 
@@ -162,9 +214,10 @@ fn save(s: &mut Live, c: Option<Config>) -> Result<()> {
     s.store(v)
 }
 
-async fn apply(h: &Service, mut c: Config, ip: Ipv4Addr) -> Result<()> {
+async fn apply(h: &Service, mut c: Config, ip: Ipv4Addr, link: Link) -> Result<()> {
     if c.record.ip != ip {
-        aliyun::update(&aliyun::client()?, &c.keys, &c.record, ip).await?;
+        link.check().await?;
+        aliyun::update(&link.http, &c.keys, &c.record, ip).await?;
         c.record.ip = ip;
         c.updated_at = auth::now();
     }
@@ -176,23 +229,24 @@ async fn apply(h: &Service, mut c: Config, ip: Ipv4Addr) -> Result<()> {
     {
         save(&mut s, Some(c))?;
     }
+    s.ddns.interface = Some(link.path.name);
     s.ddns.checked_at = auth::now();
     Ok(())
 }
 
 async fn enable(h: &Service, address: &str, keys: Option<Keys>, expected: Preview) -> Result<()> {
-    let (fresh, c) = prepare(h, address, keys).await?;
+    let (fresh, c, link) = prepare(h, address, keys).await?;
     if fresh != expected {
         return Err("预检结果已变化，请重新检查后再启用。".into());
     }
     // Persist consent before any write, so a locked Keychain cannot
     // cause a one-off remote update without a saved updater.
     save(&mut *h.state.lock().await, Some(c.clone()))?;
-    apply(h, c, fresh.public_ip).await
+    apply(h, c, fresh.public_ip, link).await
 }
 
 async fn refresh(h: &Service, mut c: Config) -> Result<()> {
-    let (now, ip) = inspect(&aliyun::client()?, &c.service, &c.keys).await?;
+    let (link, now, ip) = inspect(&c.service, &c.keys).await?;
     // A different alias target, a replaced record or an unexpected external
     // update must never silently transfer write permission to another record.
     if now.host != c.record.host || now.id != c.record.id || (now.ip != c.record.ip && now.ip != ip)
@@ -200,7 +254,7 @@ async fn refresh(h: &Service, mut c: Config) -> Result<()> {
         return Err(CHANGED.into());
     }
     c.record = now;
-    apply(h, c, ip).await
+    apply(h, c, ip, link).await
 }
 
 // Reserve only the DDNS job, never block Siri or certificate renewal on HTTP.

@@ -4,7 +4,7 @@
 
 让 iPhone 上的 Siri 用你自己的 ChatGPT 订阅回答问题。Mac 运行 Tauri 2 应用，负责 HTTPS 接入、对话上下文和服务选择，模型在云端运行。使用 ChatGPT 订阅时无需单独的模型 API 密钥。
 
-**v0.4.1 预览版** · [公网 HTTPS 直连](docs/DIRECT.md) · [Tailscale 安装与升级](docs/SETUP.md) · [服务策略与网关](docs/SERVER.md) · [手机脚本](modules/shadowrocket/request.js) · [安全报告](SECURITY.md)
+**v0.5.0 预览版** · [公网 HTTPS 直连](docs/DIRECT.md) · [Tailscale 安装与升级](docs/SETUP.md) · [服务策略与网关](docs/SERVER.md) · [手机脚本](modules/shadowrocket/request.js) · [安全报告](SECURITY.md)
 
 > **从旧版升级请注意**　新版本默认自动处理已配对手机提交的图片。图片和后续问题会发给当前模型。想逐张确认或禁用图片，请在 Mac「服务策略」里设置一次并保存，再使用手机。切换到新域名时请导入对应的 0.3.0 手机模块，并为新地址配对一次。
 
@@ -15,7 +15,9 @@
 | [HTTPS 直连](docs/DIRECT.md) | 家庭公网 IPv4、已解析域名、公网 TCP 443 转发到 Mac 8443 | Mac 自动管理 HTTPS 证书，Shadowrocket 走 DIRECT。可使用外部更新器或内置阿里云 DDNS，无需 Tailscale |
 | [Tailscale 私网](docs/SETUP.md) | Mac 上的 Tailscale Serve 和小火箭内置 Tailscale | 只转发到回环端口，无需公网域名、云密钥或路由器端口映射 |
 
-初始不会监听公网端口。选择 **iPhone 接入 → HTTPS 直连** 可以先做只读预检。仅在 **配置 DDNS** 时需要阿里云 AccessKey。Mac 支持直接更新一条已有的 A 记录，或自动识别同域 CNAME 指向的 A 记录。配置会在重启后保留。两种接入方式都可通过「手机网络检查」在 Safari 连测 30 次。
+初始不会监听公网端口。选择 **iPhone 接入 → HTTPS 直连** 可以先做只读预检。**配置 DDNS → 检测出口** 无需密钥，DDNS 的只读预检和自动更新需要阿里云 AccessKey。Mac 支持直接更新一条已有的 A 记录，或自动识别同域 CNAME 指向的 A 记录。配置会在重启后保留。两种接入方式都可通过「手机网络检查」在 Safari 连测 30 次。
+
+DDNS 自动通过 Mac 的以太网或 Wi-Fi 直连，公网 IPv4 检测和阿里云读写使用同一张网卡。ChatGPT 沿用原有的系统代理和 Clash 分流。没有可用的物理出口时，本轮不写入。
 
 ## 使用体验
 

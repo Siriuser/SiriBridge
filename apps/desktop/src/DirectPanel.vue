@@ -7,7 +7,7 @@ export type DirectStatus = {
   enabled:boolean; listening:boolean; busy:boolean; issue:string|null
   address:string; localPort:number; expires:number; renewAt:number
 }
-type Preview={address:string;ips:string[];warning:string|null}
+type Preview={address:string;ips:string[];warning:string|null;interface:string|null}
 const props=defineProps<{status:DirectStatus;ddns:DdnsStatus}>()
 const emit=defineEmits<{changed:[]}>()
 const address=ref(props.status.address || props.ddns?.service || '')
@@ -54,12 +54,12 @@ async function run(mode:'check'|'start'|'stop'){
         <input id="public-address" placeholder="siri.example.com" v-model.trim="address" required spellcheck="false" :disabled="busy||status.busy||ddnsBusy" @input="preview=undefined;error=''">
         <button :class="preview?'plain':'primary'" type="submit" :disabled="!address||busy||status.busy||ddnsBusy"><LoaderCircle v-if="busy&&!status.busy" class="spin"/>检查解析</button>
       </div>
-      <p v-if="!preview" class="sub">「检查解析」只查询本机 DNS，无需密钥，不会修改解析或打开端口。</p>
+      <p v-if="!preview" class="sub">先查系统 DNS，遇到虚拟地址或无法解析时，用物理网卡的 DNS 重试。不会改动解析或开放端口。</p>
       <template v-else>
         <div v-if="preview.warning" class="caution" role="status">
           <TriangleAlert/><div>本机解析 <code>{{preview.ips.join(' · ')}}</code><br>{{preview.warning}}</div>
         </div>
-        <div v-else class="success"><Check/>已解析到 <code>{{preview.ips.join(' · ')}}</code></div>
+        <div v-else class="success"><Check/>{{preview.interface ? `物理网卡 ${preview.interface} 解析到` : '已解析到'}} <code>{{preview.ips.join(' · ')}}</code></div>
         <p class="sub">请核对云端记录与家中公网地址一致。证书签发后域名将公开。点击「启用 HTTPS 直连」即表示同意
           <button type="button" class="link" @click="invoke('subscriber_agreement')">Let’s Encrypt 订户协议 <ArrowUpRight/></button>。</p>
       </template>

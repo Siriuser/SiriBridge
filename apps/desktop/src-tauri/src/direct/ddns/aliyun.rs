@@ -7,7 +7,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{fmt::Write, net::Ipv4Addr, time::Duration};
+use std::{fmt::Write, net::Ipv4Addr};
 use time::{OffsetDateTime, macros::format_description};
 use uuid::Uuid;
 
@@ -22,18 +22,6 @@ const CONFLICT: &str =
 const MISSING: &str = "请先在阿里云创建指向家庭公网 IPv4 的 A 记录，或为入口设置同域别名。";
 const READ: &str = "DescribeSubDomainRecords";
 const UPDATE: &str = "UpdateDomainRecord";
-
-pub fn client() -> Result<Client> {
-    Client::builder()
-        .no_proxy()
-        .local_address(std::net::IpAddr::V4(Ipv4Addr::UNSPECIFIED))
-        .https_only(!cfg!(test))
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(6))
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|_| NETWORK.to_owned())
-}
 
 fn encode(value: &str) -> String {
     let mut out = String::new();
@@ -261,7 +249,7 @@ pub async fn update(http: &Client, keys: &Keys, current: &Record, ip: Ipv4Addr) 
     Ok(())
 }
 async fn lookup(http: &Client, url: &str) -> Result<Ipv4Addr> {
-    let err = "未获取到公网 IPv4，请检查网络及代理分流。";
+    let err = "物理网卡无法直连公网 IPv4 检测服务，请检查当前网络及 DNS。";
     let mut response = http
         .get(url)
         .send()
@@ -301,7 +289,7 @@ pub async fn public_ip(http: &Client) -> Result<Ipv4Addr> {
     );
     let (a, b) = tokio::try_join!(lookup(http, &urls.0), lookup(http, &urls.1))?;
     if a != b {
-        return Err("两处检测的公网 IPv4 不一致，未修改 DNS。请检查 Clash 的 TUN 分流。".into());
+        return Err("两处检测的公网 IPv4 不一致，已跳过本轮更新，请检查网络出口。".into());
     }
     Ok(a)
 }

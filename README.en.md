@@ -4,11 +4,11 @@
 
 SiriBridge is a personal Tauri 2 app for macOS. It connects the Qwen extension in Siri on your iPhone to your authorized ChatGPT plan through a private Mac. The Mac manages routing and conversation context. Inference runs in the cloud. Use either direct HTTPS or a Tailscale network. Neither requires a NAS or a local model.
 
-**v0.4.1 preview** · [Direct HTTPS (Chinese)](docs/DIRECT.md) · [Setup and upgrade (Chinese)](docs/SETUP.md) · [Server settings (Chinese)](docs/SERVER.md) · [Phone script](modules/shadowrocket/request.js)
+**v0.5.0 preview** · [Direct HTTPS (Chinese)](docs/DIRECT.md) · [Setup and upgrade (Chinese)](docs/SETUP.md) · [Server settings (Chinese)](docs/SERVER.md) · [Phone script](modules/shadowrocket/request.js)
 
 > **Upgrade notice**　This version automatically forwards photos submitted by your paired phone to the selected model. Before using the phone, choose a different policy in **服务策略** if you want to approve photos individually or block them. Switching to a new hostname requires a one-time pairing with its own 0.3.0 module.
 
-**Direct HTTPS** uses your existing domain. Forward public TCP 443 to port 8443 on the Mac. SiriBridge handles certificates and renewal with Let’s Encrypt TLS-ALPN-01. By default, your existing DDNS updater manages DNS. Direct HTTPS needs only the hostname. Optionally enable AliDNS updates on a stationary Mac to manage an existing A record, including one reached through a same-zone CNAME. The read-only DDNS preview and subsequent checks use ipify and AWS Check IP for IPv4, and AliDNS for record lookup. Confirm the home WAN address before enabling. The updater checks about every five minutes, survives app restarts and can be paused separately from HTTPS. See the [deployment guide](docs/DIRECT.md).
+**Direct HTTPS** uses your existing domain. Forward public TCP 443 to port 8443 on the Mac. SiriBridge handles certificates and renewal with Let’s Encrypt TLS-ALPN-01. By default, your existing DDNS updater manages DNS. Direct HTTPS needs only the hostname. Optionally enable AliDNS updates on a stationary Mac to manage an existing A record, including one reached through a same-zone CNAME. Use **检测出口** to check the public IPv4 with ipify and AWS Check IP without cloud credentials. On macOS the DDNS client binds DNS queries, both probes and AliDNS requests to the active Ethernet or Wi-Fi interface. If binding fails, the updater skips the check. ChatGPT continues to use the existing proxy and routing settings. Confirm the home WAN address before enabling. The updater checks about every five minutes, survives app restarts and can be paused separately from HTTPS. See the [deployment guide](docs/DIRECT.md).
 
 ## Try it
 

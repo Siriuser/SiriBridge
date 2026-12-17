@@ -182,6 +182,39 @@ async fn disabled_and_preview_never_modify_dns_or_save_credentials() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn egress_probe_does_not_read_aliyun_or_enable_ddns() {
+    fixture(|h, cloud| async move {
+        let check = ddns_probe().await.unwrap();
+        assert_eq!(check.public_ip, WAN);
+        assert_eq!(check.interface, "lo0");
+        assert!(h.state.lock().await.vault.ddns.is_none());
+        assert_eq!(cloud.lock().unwrap().probes, 2);
+        assert_eq!(cloud.lock().unwrap().queries, 0);
+        cloud.lock().unwrap().second = OTHER;
+        assert!(ddns_probe().await.is_err());
+        assert_eq!(cloud.lock().unwrap().queries, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn network_changes_invalidate_preview_and_prevent_writes() {
+    fixture(|h, cloud| async move {
+        cloud.lock().unwrap().reconnect(OTHER);
+        let mut preview = prepare(&h, SERVICE, Some(keys())).await.unwrap().0;
+        preview.interface = "en4".into();
+        assert!(start(&h, SERVICE, Some(keys()), preview).await.is_err());
+        assert!(h.state.lock().await.vault.ddns.is_none());
+        assert!(cloud.lock().unwrap().writes.is_empty());
+        let (fresh, config, mut link) = prepare(&h, SERVICE, Some(keys())).await.unwrap();
+        link.path.name = "en4".into();
+        assert!(apply(&h, config, fresh.public_ip, link).await.is_err());
+        assert!(cloud.lock().unwrap().writes.is_empty());
+    })
+    .await
+}
 #[tokio::test]
 async fn alias_updates_only_the_pinned_a_record_without_rewriting_on_stable_ip() {
     fixture(|h, cloud| async move {

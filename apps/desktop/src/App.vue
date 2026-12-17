@@ -117,7 +117,7 @@ onUnmounted(()=>window.clearInterval(ticker))
     <nav><button v-for="(item,i) in nav" :key="i" :class="{active:i===page}" @click="go(i)"><component :is="item.icon" :size="18"/>{{item.title}}</button></nav>
     <div class="railEnd">
       <button class="mutedLink" @click="action('usage')"><ArrowUpRight :size="16"/>管理用量</button>
-      <div class="machine"><Monitor :size="19"/><div>此 Mac<small>SiriBridge 0.4.1</small></div></div>
+      <div class="machine"><Monitor :size="19"/><div>此 Mac<small>SiriBridge 0.5.0</small></div></div>
     </div>
   </aside>
   <main :key="page">
@@ -250,7 +250,7 @@ onUnmounted(()=>window.clearInterval(ticker))
           <div class="title"><span class="tile t1"><ShieldCheck/></span><h3>数据与权限</h3></div>
           <h4>本机存储</h4><p>授权凭证和配对信息保存在 macOS 钥匙串。手机只保存可撤销的设备令牌。关闭窗口后服务仍在运行，退出应用后停止。</p>
           <h4>发送范围</h4><p>会话中的前文与授权图片会重复发送给选定模型，可能增加用量。默认自动允许已配对手机提交图片，可在服务策略改为逐次确认或关闭。Mac 仅在内存暂存，服务商按其政策处理数据。</p>
-          <h4>公网直连</h4><p>启用直连后，Mac 向 Let’s Encrypt 申请并自动续期证书。可选的 DDNS 预检和同步会访问阿里云、ipify 和 AWS。启用后密钥保存在本机钥匙串，关闭直连不影响 DDNS。</p>
+          <h4>公网直连</h4><p>启用直连后，Mac 向 Let’s Encrypt 申请并自动续期证书。DDNS 使用物理网卡访问 ipify、AWS 和阿里云，密钥保存在本机钥匙串。ChatGPT 沿用系统代理和分流。关闭直连不影响 DDNS。</p>
           <h4>手机端解密</h4><p>模块只匹配 prod-yabuli.qianwen.com 的问答路径，无法阻止脚本未运行、模块失效或未匹配时系统直接访问千问。</p>
           <h4>订阅和计费</h4><p>仅供账户本人使用，不提供通用 API。可在 ChatGPT 用量设置中限制应用使用比例，并关闭额外点数消耗。</p>
           <div class="line"><button class="plain" @click="action('usage')">打开用量设置 <ArrowUpRight/></button><span class="sub">本次启动已完成 {{s?.count??0}} 次请求</span></div>

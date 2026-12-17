@@ -1,22 +1,32 @@
 # HTTPS 直连
 
-SiriBridge 0.4.1 只需要一个已解析的域名。手机通过 Shadowrocket 直连家中 Mac，无需 Tailscale。域名解析可继续由已有更新器维护，也可选择让这台 Mac 接手阿里云 DDNS。
+SiriBridge 0.5.0 只需要一个已解析的域名。手机通过 Shadowrocket 直连家中 Mac，无需 Tailscale。域名解析可继续由已有更新器维护，也可选择让这台 Mac 接手阿里云 DDNS。
 
 ## 先做只读检查
 
-在 Mac 打开 **iPhone 接入 → HTTPS 直连**，填入现有域名，例如 `siri.example.com`，点击 **检查解析**。应用通过系统 DNS 查询 IPv4 地址。对照光猫 WAN 地址，确认是家中的公网 IPv4。只做检查时就停在这里。
+在 Mac 打开 **iPhone 接入 → HTTPS 直连**，填入现有域名，例如 `siri.example.com`，点击 **检查解析**。应用先通过系统 DNS 查询 IPv4 地址。遇到 [Clash Fake-IP](https://wiki.metacubex.one/config/dns/#fake-ip-filter)、其他非公网地址或没有 IPv4 结果时，改用物理网卡的 DNS 重试，并显示解析来源。对照光猫 WAN 地址，确认是家中的公网 IPv4。只做检查时就停在这里。
 
-- 查询成功只表示当前 Mac 能解析该名称。路由器的内网解析、代理或 TUN 的虚拟地址都可能影响结果。若提示本机返回保留地址，可能是 [Clash Fake-IP](https://wiki.metacubex.one/config/dns/#fake-ip-filter)。可在现有配置的 `fake-ip-filter` 排除入口和别名目标，或直接核对云解析控制台的 A 记录。无需为此关闭整个 TUN。
+- 查询成功只表示这台 Mac 取得了解析结果。若仍提示保留地址，请在域名服务商控制台核对实际的 A 记录。这个检查不探测公网端口。
 - 可以为 SiriBridge 使用单独的域名。确认域名属于你，解析已对外生效，且没有指向其他主机或不可达的 IPv6 记录。公信证书申请会将域名写入[证书透明度日志](https://letsencrypt.org/docs/ct-logs/)。
 
 ## 可选的阿里云 DDNS
 
 已有路由器、NAS 或其他更新器维护地址时，可跳过本节。内置更新器默认关闭，和证书续期分别运行。只做普通的「检查解析」不会调用阿里云、ipify 或 AWS。
 
+### 先检测出口，无需密钥
+
+在 **HTTPS 直连 → 配置 DDNS** 点击 **检测出口**。这一步不需要填写域名或密钥。Mac 通过物理网卡向 ipify 和 AWS Check IP 各查询一次 IPv4。两处结果一致后显示网卡与出口地址，请对照家中光猫的 WAN IPv4。此操作不访问阿里云控制台或模型，不启用后台更新。
+
+- 每轮检查只从有活动 IPv4 默认路由的以太网和 Wi-Fi 接口中选择，优先使用系统主路由。应用将 DNS 和 HTTPS 套接字绑定到同一网卡与源地址。DNS 先用 DHCP 提供的服务器，也可使用 macOS 在该接口上配置的 IPv4 DNS。若 UDP 未返回可信的公网地址，会在同一网卡尝试 TCP。
+- DDNS 不使用系统 HTTP 代理，不向代理回退。没有活动网卡、无法解析、直连失败、出口不一致或检测期间切换网络时均跳过本次写入。下一轮重新选择。不会修改 Clash、路由表或 macOS 网络设置，ChatGPT 仍由现有系统代理和 TUN 分流处理。
+- 通常无需额外配置 Clash。若物理网络不允许直接访问检测服务或 DNS，界面会报错。网卡绑定不能改变上游路由器的代理或运营商 NAT。
+
+### 接管现有记录
+
 例如，`siri.example.com` 是指向 `nas.example.com` 的 CNAME，后者有一条默认线路、启用且未锁定的 A 记录。上方仍填 `siri.example.com`。Mac 会识别同一解析区域内的一层别名，只维护 `nas.example.com` 的 IPv4。直接填已有 A 记录的完整域名也可以。不会创建、删除、改写别名或维护 IPv6。若有 AAAA 记录，请另行确认 IPv6 可达。
 
 1. 在 **iPhone 接入 → HTTPS 直连** 填写服务域名，展开 **配置 DDNS**。使用只授权目标域名的专用 AccessKey，所需操作为 [alidns:DescribeSubDomainRecords](https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-describesubdomainrecords) 和 [alidns:UpdateDomainRecord](https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-updatedomainrecord)。密钥只在本机填写，避免使用主账号密钥。阿里云的授权范围可覆盖整个域名，应用只更新确认过的记录。
-2. 点击 **只读预检**。应用通过 HTTPS 分别向 `api.ipify.org` 和 `checkip.amazonaws.com` 查询出口 IPv4，再向 `alidns.aliyuncs.com` 查询解析记录。两个检测服务可以看到出口 IP，不会收到域名和密钥。此步不保存密钥，也不修改记录。请核对目标和光猫 WAN 地址。若在用 Clash TUN，确保两个检测域名均为直连。即使两处结果相同，也可能是同一代理的出口。
+2. 点击 **只读预检**。应用通过 HTTPS 分别向 `api.ipify.org` 和 `checkip.amazonaws.com` 查询出口 IPv4，再向 `alidns.aliyuncs.com` 查询解析记录。两个检测服务可以看到出口 IP，不会收到域名和密钥。此步不保存密钥，也不修改记录。请核对目标和光猫 WAN 地址。预检会显示实际选择的网卡。
 3. 确认无误后选择 **启用 DDNS**。若预检显示需要变更，按钮为 **更新并启用 DDNS**，将影响所有使用该 A 记录的服务。两处结果不一致、别名改指、记录被替换或有多条 A 记录时不会覆盖。确认 Mac 同步正常后，停用 NAS 上相同的更新任务。
 4. 启用后，凭证保存在 macOS 钥匙串中。应用启动时和运行期间约每 5 分钟检查，地址有变化才写入，保留原 TTL。可在界面查看最近成功和最近更新，或点击 **立即同步**。关闭 HTTPS 不会停止 DDNS。**暂停 DDNS** 保留配置，重新预检可沿用已有密钥。暂停后可在 **配置 DDNS** 清除本机配置，不删除云端记录。
 
@@ -49,4 +59,4 @@ SiriBridge 0.4.1 只需要一个已解析的域名。手机通过 Shadowrocket �
 
 **关闭直连** 停止公网监听，恢复先前的私网配置。此前没有私网配置时回到未配置状态。路由映射由你管理。**撤销配对** 会使两个入口保存的设备凭证失效。健康页公开可达，模型请求必须通过设备校验。临时绘图链接在有效期内可被持有者读取，切勿公开。
 
-从 0.3.0 或 0.3.1 升级后，新的可选 DDNS 默认关闭。旧版已保存的 DNS 服务商凭证会在本机配置升级时移除，原有配对、已签发证书和模型设置保留。若原来只转发了 8443，要额外转发公网 443 以便续期。
+从 0.3.0 或 0.3.1 升级后，新的可选 DDNS 默认关闭。从 0.4.x 升级会保留原有的 DDNS 设置，0.3.0 的旧版 DNS 凭证会在升级时移除，原有配对、已签发证书和模型设置保留。若原来只转发了 8443，要额外转发公网 443 以便续期。
