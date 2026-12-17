@@ -319,6 +319,30 @@ async fn module_contains_no_device_credential_or_account_data() {
     }
     let health = get("health").await.unwrap().json::<Value>().await.unwrap();
     assert_eq!(health, json!({"instance":"fixture","service":"SiriBridge"}));
+    for path in ["health/check", "health/check.js"] {
+        let r = get(path).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.headers()["cache-control"], "no-store");
+        if path == "health/check" {
+            assert!(
+                r.headers()["content-security-policy"]
+                    .to_str()
+                    .unwrap()
+                    .contains("connect-src 'self'")
+            );
+        }
+        let body = r.text().await.unwrap();
+        for private in [
+            ADDRESS,
+            &secret,
+            &hash(&secret),
+            "/siri/ask",
+            "/device/",
+            "localStorage",
+        ] {
+            assert!(!body.contains(private));
+        }
+    }
     for path in ["SiriBridge.sgmodule", "client/v1/request.js"] {
         let r = get(path).await.unwrap();
         assert_eq!(r.status(), StatusCode::OK);

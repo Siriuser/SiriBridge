@@ -4,9 +4,11 @@
 
 让 iPhone 上的 Siri 用你自己的 ChatGPT 订阅回答问题。Mac 运行 Tauri 2 应用，负责私网接入、对话上下文和服务选择，模型在云端运行。默认无需 API 密钥、本地模型、NAS、公网域名或端口映射。
 
-**v0.2.2 预览版** · [安装与升级](docs/SETUP.md) · [服务策略与网关](docs/SERVER.md) · [手机脚本](modules/shadowrocket/request.js) · [安全报告](SECURITY.md)
+**v0.2.3 预览版** · [安装与升级](docs/SETUP.md) · [服务策略与网关](docs/SERVER.md) · [手机脚本](modules/shadowrocket/request.js) · [安全报告](SECURITY.md)
 
 > **从旧版升级请注意**　新版本默认自动处理已配对手机提交的图片。图片和后续问题会发给当前模型。想逐张确认或禁用图片，请在 Mac「服务策略」里设置一次并保存，再使用手机。升级后首次验证一次模型，并将手机模块更新至 0.2.2。
+
+Mac 0.2.3 新增手机私网连续检查。打开 **iPhone 接入 → 手机网络检查**，扫码即可在 Safari 测试 30 次。已安装 0.2.2 手机模块的用户无需更新模块或重新配对。
 
 ## 使用体验
 

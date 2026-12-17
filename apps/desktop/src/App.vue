@@ -21,7 +21,7 @@ interface Snapshot {
 }
 const nav=[{title:'概览',icon:LayoutGrid},{title:'模型连接',icon:MessageCircle},{title:'iPhone 接入',icon:Smartphone},{title:'服务策略',icon:SlidersHorizontal},{title:'模型网关',icon:Network},{title:'会话与活动',icon:History},{title:'隐私与安全',icon:ShieldCheck}]
 const page=ref(0), s=ref<Snapshot>(), error=ref(''), busy=ref(''), reply=ref(''), qr=ref(''), address=ref(''), time=ref(0), copied=ref(''), selected=ref(-1)
-const modal=ref(''), native=isTauri()
+const modal=ref(''), native=isTauri(), networkQr=ref('')
 const phone=computed(()=>s.value?.phone)
 const paired=computed(()=>phone.value?.paired)
 const policies:Record<string,string>={auto:'图片自动处理',confirm:'新照片需确认',once:'原图只发一次',block:'仅文字'}
@@ -40,7 +40,7 @@ const addressCmd=computed(()=>'tailscale serve --bg '+(phone.value?.port||17841)
 const activeModel=computed(()=>s.value?.models.find(m=>m.id===s.value?.model))
 const heroTitle=computed(()=>waiting.value?'等待浏览器授权':!connected.value?'连接你的 ChatGPT':!s.value?.verified?'验证模型连接':!paired.value?'连接你的 iPhone':'SiriBridge 已就绪')
 const heroCopy=computed(()=>phone.value?.checkOnly?'仅测连接已开启，手机提问不会使用模型。请在「iPhone 接入」关闭。':waiting.value?'请在系统浏览器中完成登录和授权。':!connected.value?'让 Siri 使用你的 ChatGPT 订阅完成问答和写作。':!s.value?.verified?'选择模型，确认能完成一次真实请求。':!paired.value?'使用私有网络，将 Siri 请求交给这台 Mac。':'请对 Siri 说「问千问，今天适合读什么书？」')
-function go(i:number) { page.value=i; error.value=''; modal.value=''; window.scrollTo(0,0) }
+function go(i:number) { networkQr.value=''; page.value=i; error.value=''; modal.value=''; window.scrollTo(0,0) }
 function clock(t:number|null|undefined) {return t?new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false}):'暂无'}
 let ticker:number|undefined, loading=false
 async function sync() {
@@ -49,7 +49,7 @@ async function sync() {
   loading=true
   try{
     const next=await invoke<Snapshot>('status')
-    if(!s.value||s.value.phone.address!==next.phone.address)address.value=next.phone.address
+    if(!s.value||s.value.phone.address!==next.phone.address){address.value=next.phone.address;networkQr.value=''}
     if(!s.value||s.value.active!==next.active)selected.value=next.active??-1
     s.value=next
     if(!remaining.value||next.phone.paired)qr.value=''
@@ -88,6 +88,9 @@ async function decision(kind:string,yes:boolean,conversation=false){
   const id=kind==='image'?phone.value?.image:phone.value?.code
   await action('decide',{kind,id:id||'',yes,conversation})
 }
+async function toggleNetwork(){
+  networkQr.value=networkQr.value?'':await action<string>('network_qr')||''
+}
 async function startPair(){qr.value=await action<string>('pair')||''}
 async function confirm(){
   const op=modal.value;modal.value=''
@@ -105,7 +108,7 @@ onUnmounted(()=>window.clearInterval(ticker))
     <nav><button v-for="(item,i) in nav" :key="i" :class="{active:i===page}" @click="go(i)"><component :is="item.icon" :size="18"/>{{item.title}}</button></nav>
     <div class="railEnd">
       <button class="mutedLink" @click="action('usage')"><ArrowUpRight :size="16"/>管理用量</button>
-      <div class="machine"><Monitor :size="19"/><div>此 Mac<small>SiriBridge 0.2.2</small></div></div>
+      <div class="machine"><Monitor :size="19"/><div>此 Mac<small>SiriBridge 0.2.3</small></div></div>
     </div>
   </aside>
   <main :key="page">
@@ -168,7 +171,13 @@ onUnmounted(()=>window.clearInterval(ticker))
           <div class="cmd"><code>{{addressCmd}}</code><button class="link" @click="copy(addressCmd)"><Check v-if="copied===addressCmd"/><Copy v-else/>复制</button></div>
           <div class="line"><input v-model="address" placeholder="https://mini.example.ts.net" aria-label="Tailscale Serve 地址" spellcheck="false" :disabled="paired" @keyup.enter="checkNetwork">
           <button class="plain" :disabled="!!busy||!phone?.running" @click="checkNetwork"><LoaderCircle v-if="busy==='check_address'" class="spin"/>检查连接</button></div>
-          <p class="sub">仅供自己的设备使用。请将访问规则限制到这部 iPhone，勿启用公开的 Funnel。</p>
+          <p class="sub">请将访问范围限制到自己的 iPhone，保持 Funnel 关闭。</p>
+          <button class="link" v-if="phone?.address&&address===phone.address" :disabled="!!busy||!phone?.running" @click="toggleNetwork"><Activity/>{{networkQr?'收起手机检查':'手机网络检查 · 连测 30 次'}}</button>
+          <div v-if="networkQr" class="line qr">
+            <img :src="networkQr" alt="手机网络检查二维码">
+            <div><p>用 iPhone 相机扫码，在 Safari 点「开始检查」。每次最多等 4 秒，结果仅在手机显示，不消耗模型额度。</p>
+            <button class="link" @click="copy(address+'/health/check')"><Copy/>{{copied===address+'/health/check'?'已复制':'复制检查地址'}}</button></div>
+          </div>
         </section>
         <section class="box block">
           <div class="title"><span class="tile t2"><Smartphone/></span><div><h3>Shadowrocket</h3><small>{{paired?'已配对一部 iPhone':phone?.code?'对照 Siri 提示的六位数，确认是自己的设备':'仅在自己的手机信任自建证书。图片默认自动处理，可在「服务策略」修改。'}}</small></div>

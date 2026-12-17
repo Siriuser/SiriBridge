@@ -397,6 +397,7 @@ fn main() {
             test_plan,
             phone::configure,
             phone::pair,
+            phone::network_qr,
             phone::decide,
             phone::unpair,
             phone::check_only,

@@ -263,10 +263,22 @@ pub async fn pair(h: Host<'_>) -> Result<String> {
     }
     let addr = normalize(&s.vault.address)?;
     let link = format!("{addr}/SiriBridge.sgmodule");
-    let code = QrCode::new(link.as_bytes()).map_err(|_| "生成二维码失败")?;
-    let svg = code.render::<svg::Color>().min_dimensions(200, 200).build();
+    let qr = qr_code(&link)?;
     s.phone.until = auth::now() + 300;
     s.phone.pending = None;
+    Ok(qr)
+}
+
+#[tauri::command]
+pub async fn network_qr(h: Host<'_>) -> Result<String> {
+    let s = h.state.lock().await;
+    let addr = normalize(&s.vault.address)?;
+    qr_code(&format!("{addr}/health/check"))
+}
+
+fn qr_code(link: &str) -> Result<String> {
+    let code = QrCode::new(link.as_bytes()).map_err(|_| "生成二维码失败")?;
+    let svg = code.render::<svg::Color>().min_dimensions(200, 200).build();
     Ok(format!(
         "data:image/svg+xml;base64,{}",
         STANDARD.encode(svg)
@@ -416,6 +428,7 @@ async fn check_pair(State(h): State<Service>, headers: HeaderMap) -> Reply {
             {
                 Some("0.2.0") => "0.2.0",
                 Some("0.2.1") => "0.2.1",
+                Some("0.2.2") => "0.2.2",
                 Some(env!("CARGO_PKG_VERSION")) => env!("CARGO_PKG_VERSION"),
                 _ => "旧版",
             };
@@ -859,6 +872,20 @@ async fn script(State(h): State<Service>) -> impl IntoResponse {
 fn routes(h: Service) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/health/check", get(|| async {
+            ([
+                ("content-type", "text/html; charset=utf-8"),
+                ("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+                ("referrer-policy", "no-referrer"),
+                ("x-content-type-options", "nosniff")
+            ],include_str!("../mobile/check.html"))
+        }))
+        .route("/health/check.js", get(|| async {
+            ([
+                ("content-type", "text/javascript; charset=utf-8"),
+                ("x-content-type-options", "nosniff")
+            ],include_str!("../mobile/check.js"))
+        }))
         .route("/media/{key}", get(media))
         .route("/SiriBridge.sgmodule", get(module))
         .route("/client/v1/request.js", get(script))
