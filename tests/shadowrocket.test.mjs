@@ -23,6 +23,7 @@ async function simulate({
   body = JSON.stringify({ input, ...extra }),
   replies = [[200,{paired:true}],[200,{answer:"56"}]],
   readThrows = false,
+  waits = [],
   storageWorks = true
 }={}) {
   const storage = new Map([[key, initial]])
@@ -34,6 +35,7 @@ async function simulate({
   }
   await runInNewContext(handler,{
     $request:request,
+    setTimeout:(callback,ms)=>{waits.push(ms);callback()},
     $persistentStore:{
       read:k=>{ if(readThrows) throw {reason:"private-detail"};return storage.get(k) },
       write:(value,k)=>{ if(storageWorks)storage.set(k,value);return storageWorks }
@@ -78,7 +80,7 @@ test("module restricts the hostname and only matches response endpoints",()=>{
   const config = source("SiriBridge.sgmodule.in")
   const rule = new RegExp(config.match(/pattern=([^,]+),/)[1])
   assert.equal(config.split("hostname = ")[1].trim(),"%APPEND% prod-yabuli.qianwen.com")
-  assert.ok(config.includes("script-path="+gateway+"/client/v1/request.js?v=0.2.1,"))
+  assert.ok(config.includes("script-path="+gateway+"/client/v1/request.js?v=0.2.2,"))
   assert.deepEqual(config.split("\n").filter(l=>l.startsWith("DOMAIN")),["DOMAIN,mini.example.ts.net,TAILSCALE"])
   assert.ok(rule.test(base+"responses") && rule.test(base+"sess_123/responses?test=1"))
   for (const other of [base+"accounts",base+"responses/other","https://example.invalid/v1/sessions/responses"]) {
@@ -154,7 +156,7 @@ test("unrecognized input and network failures end locally without replay",async(
     assert.equal(result.calls.length,0)
   }
   const down=await simulate({replies:[]})
-  assert.equal(down.calls.length,2)
+  assert.equal(down.calls.length,3)
   assert.ok(down.calls.every(c=>c.url.endsWith("/device/check") && c.body==="{}"))
   assert.match(down.value.content,/私有网络/)
   const limited=await simulate({replies:[[200,{paired:true}],[429,{error:"额度不足"}]]})
@@ -177,12 +179,12 @@ test("self-test only verifies the device, including after a cold tunnel reconnec
   const cold=await simulate({input:[message("嘿 Siri，询问千问，桥接自检。")],replies:["timeout",[200,{paired:true}]]})
   assert.equal(cold.calls.length,2)
   assert.ok(cold.calls.every(c=>c.url.endsWith("/device/check") && c.body==="{}"))
-  assert.match(cold.value.content,/0.2.1 自检通过/)
+  assert.match(cold.value.content,/0.2.2 自检通过/)
   const normal=await simulate({input:[message("桥接自检是什么意思？")]})
   assert.ok(normal.calls.at(-1).url.endsWith("/siri/ask"))
 })
 
-test("transient device errors retry once, a question or pair request is never replayed",async()=>{
+test("transient device errors retry before inference, a question or pair request is never replayed",async()=>{
   const r=await simulate({replies:[{status:502,raw:"not-json"},[200,{paired:true}],"timeout"]})
   assert.deepEqual(r.calls.map(c=>c.url.slice(gateway.length)),["/device/check","/device/check","/siri/ask"])
   assert.match(r.value.content,/提交问题失败.*超时.*未自动重发/)
@@ -275,4 +277,34 @@ test("paired mobile status stays local and reports the server policy",async()=>{
   const res=await simulate({input:[message("问千问，桥接状态")],replies:[[200,{paired:true,status,features:{vision:true,draw:false}}]]})
   assert.equal(res.calls.length,1)
   assert.match(res.value.content,/2 段对话.*识图自动处理.*绘图已关闭/)
+})
+
+test("cold-tunnel delays apply only to safe checks, even if the answer connection drops",async()=>{
+  const waits=[]
+  const r=await simulate({waits,replies:["-1009",[503,{error:"transient"}],[200,{paired:true}],"connection lost"]})
+  assert.deepEqual(waits,[800,2200])
+  assert.equal(r.calls.length,4)
+  assert.ok(r.calls.slice(0,3).every(c=>c.body==="{}"&&c.url.endsWith("/device/check")&&c.timeout<=6))
+  assert.equal(r.calls.filter(c=>c.url.endsWith("/siri/ask")).length,1)
+  assert.match(r.value.content,/未自动重发/)
+  const bad=await simulate({replies:["-1202"]})
+  assert.equal(bad.calls.length,1)
+  assert.match(bad.value.content,/证书/)
+  const idle=await simulate({replies:["-1006","-1006","-1006"]})
+  assert.equal(idle.calls.length,3)
+  assert.match(idle.value.content,/域名解析失败.*Tailscale/)
+  assert.ok(idle.calls.every(c=>c.body==="{}"))
+})
+
+test("fallback only hints TAILSCALE after a failed check and keeps the verified HTTPS host",async()=>{
+  const r=await simulate({replies:["connection lost",[200,{paired:true}],[200,{answer:"ok"}]]})
+  assert.equal(r.calls[0].headers["X-Surge-Proxy"],undefined)
+  assert.equal(r.calls[1].headers["X-Surge-Proxy"],"TAILSCALE")
+  assert.equal(r.calls[2].headers["X-Surge-Proxy"],"TAILSCALE")
+  assert.deepEqual(r.calls.map(c=>c.url),[gateway+"/device/check",gateway+"/device/check",gateway+"/siri/ask"])
+  assert.equal(r.value.content,"ok")
+  const normal=await simulate({replies:["-1005","unavailable",[200,{paired:true}],[200,{answer:"ok"}]]})
+  assert.equal(normal.calls[2].headers["X-Surge-Proxy"],undefined)
+  assert.equal(normal.calls[3].headers["X-Surge-Proxy"],undefined)
+  assert.equal(normal.value.content,"ok")
 })

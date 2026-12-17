@@ -415,6 +415,7 @@ async fn check_pair(State(h): State<Service>, headers: HeaderMap) -> Reply {
                 .and_then(|v| v.to_str().ok())
             {
                 Some("0.2.0") => "0.2.0",
+                Some("0.2.1") => "0.2.1",
                 Some(env!("CARGO_PKG_VERSION")) => env!("CARGO_PKG_VERSION"),
                 _ => "旧版",
             };

@@ -4,9 +4,9 @@
 
 SiriBridge is a personal Tauri 2 app for macOS. It connects the Qwen extension in Siri on your iPhone to your authorized ChatGPT plan through a private Mac. The Mac manages routing and conversation context. Inference runs in the cloud. The default setup needs no API key, local model, NAS, public host or port forwarding.
 
-**v0.2.1 preview** · [Setup and upgrade (Chinese)](docs/SETUP.md) · [Server settings (Chinese)](docs/SERVER.md) · [Phone script](modules/shadowrocket/request.js)
+**v0.2.2 preview** · [Setup and upgrade (Chinese)](docs/SETUP.md) · [Server settings (Chinese)](docs/SERVER.md) · [Phone script](modules/shadowrocket/request.js)
 
-> **Upgrade notice**　This version automatically forwards photos submitted by your paired phone to the selected model. Before using the phone, choose a different policy in **服务策略** if you want to approve photos individually or block them. Verify your model once and update the Shadowrocket module to 0.2.1.
+> **Upgrade notice**　This version automatically forwards photos submitted by your paired phone to the selected model. Before using the phone, choose a different policy in **服务策略** if you want to approve photos individually or block them. Verify your model once and update the Shadowrocket module to 0.2.2.
 
 ## Try it
 

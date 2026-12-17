@@ -105,7 +105,7 @@ onUnmounted(()=>window.clearInterval(ticker))
     <nav><button v-for="(item,i) in nav" :key="i" :class="{active:i===page}" @click="go(i)"><component :is="item.icon" :size="18"/>{{item.title}}</button></nav>
     <div class="railEnd">
       <button class="mutedLink" @click="action('usage')"><ArrowUpRight :size="16"/>管理用量</button>
-      <div class="machine"><Monitor :size="19"/><div>此 Mac<small>SiriBridge 0.2.1</small></div></div>
+      <div class="machine"><Monitor :size="19"/><div>此 Mac<small>SiriBridge 0.2.2</small></div></div>
     </div>
   </aside>
   <main :key="page">
@@ -185,7 +185,7 @@ onUnmounted(()=>window.clearInterval(ticker))
           <div v-else-if="paired">
           <p v-if="phone?.checkOnly" class="gate"><ShieldCheck/>仅测连接已开启。用 Siri 向千问提问，Mac 不会调用模型。测试后请关闭。</p>
           <p v-else>{{policies[phone?.photoPolicy||'']}} · {{phone?.memory?'支持连续追问':'单轮会话'}} · 手机模块 {{phone?.clientVersion||'等待请求'}}</p>
-          <small v-if="phone?.clientVersion && phone.clientVersion!=='0.2.1'">请在 Shadowrocket 更新 SiriBridge 模块到 0.2.1，再重新编译当前配置。</small>
+          <small v-if="phone?.clientVersion && phone.clientVersion!=='0.2.2'">请在 Shadowrocket 更新 SiriBridge 模块到 0.2.2，再重新编译当前配置。</small>
           <p class="sub">设备校验 {{clock(phone?.lastCheck)}} ・ 最近请求 {{clock(phone?.lastSeen)}} ・ 最近成功 {{clock(phone?.lastSuccess)}}</p>
           <small v-if="phone&&!phone.checkOnly&&(phone.approvalMs!=null||phone.modelMs!=null)">
             <span v-if="phone.approvalMs!=null">等待图片确认 {{(phone.approvalMs/1000).toFixed(1)}} 秒　</span>

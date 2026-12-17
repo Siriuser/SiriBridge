@@ -329,7 +329,7 @@ async fn module_contains_no_device_credential_or_account_data() {
         if path.ends_with(".sgmodule") {
             assert!(body.contains("DOMAIN,mini.example.ts.net,TAILSCALE"));
             assert!(!body.contains("DOMAIN-SUFFIX"));
-            assert!(body.contains("/client/v1/request.js?v=0.2.1,"));
+            assert!(body.contains("/client/v1/request.js?v=0.2.2,"));
         }
     }
     for path in ["v1/responses", "v1/models", "auth/callback"] {
